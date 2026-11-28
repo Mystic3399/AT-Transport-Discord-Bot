@@ -10,7 +10,9 @@ SIZE=(1000,620)
 FONT=ROOT/'assets/profile/fonts/LiberationSans-Bold.ttf'
 
 def render(data,avatar=None):
-    with Image.open(THEME/'aurora-cover.webp') as source:
+    truck=data.get('truckKey')
+    path=tachograph.ART/'trucks'/f'{truck}.webp' if truck in tachograph.available_trucks() else THEME/'aurora-cover.webp'
+    with Image.open(path) as source:
         canvas=ImageOps.fit(source.convert('RGB'),SIZE,Image.Resampling.LANCZOS,centering=(.64,.5)).convert('RGBA')
     canvas.alpha_composite(Image.new('RGBA',SIZE,(2,14,26,202)))
     draw=ImageDraw.Draw(canvas)

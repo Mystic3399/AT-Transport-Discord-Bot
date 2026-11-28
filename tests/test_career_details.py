@@ -138,3 +138,39 @@ def test_themed_artwork_renders_uploaded_photo_and_handles_long_identity():
  # An unreadable uploaded photo safely uses an initial instead.
  with Image.open(career_summary_art.render(data,b'invalid')) as fallback:
   assert fallback.size==(1000,620)
+
+
+def test_signed_settings_body_cannot_be_changed(monkeypatch):
+ monkeypatch.setenv('AT_COMMAND_BRIDGE_SECRET','example-secret-for-unit-tests-only-123456')
+ monkeypatch.setenv('AT_COMMAND_BRIDGE_ENABLED','true')
+ path='/api/driver-career-settings';body='{"discordUserId":"42","settings":{"truckKey":"volvo-fh6"}}'
+ request=SimpleNamespace(method='POST',path_qs=path,headers=bridge.service_headers('POST',path,body))
+ assert bridge.valid_service_request(request,body)
+ assert not bridge.valid_service_request(request,body.replace('42','43'))
+ assert not bridge.valid_service_request(request,'')
+
+@pytest.mark.asyncio
+async def test_website_settings_persist_for_the_target_driver():
+ tree=ast.parse((Path(__file__).resolve().parents[1]/'bot.py').read_text())
+ node=next(n for n in tree.body if getattr(n,'name',None)=='build_hub_career')
+ prefs={'truck_key':'scania-s-wrecker','preferences_updated_at':datetime(2026,1,1,tzinfo=timezone.utc)}
+ class Connection:
+  def transaction(self):return self
+  async def __aenter__(self):return self
+  async def __aexit__(self,*args):pass
+  async def fetchval(self,*args):return None
+  async def execute(self,sql,uid,truck,*args):
+   assert uid==42
+   prefs['truck_key']=truck
+ connection=Connection()
+ class Pool:
+  def acquire(self):return connection
+ async def appearance(*args):return prefs.copy()
+ async def assemble(conn,member,profile,settings):return {'truckKey':settings['truck_key']}
+ ns=dict(db_pool=Pool(),fetch_driver_profile_stats=AsyncMock(return_value={}),fetch_card_career_details=AsyncMock(return_value={}),tachograph=SimpleNamespace(appearance=appearance),validate_career_settings=lambda *a:(True,'Applied'),assemble_hub_career=assemble,datetime=datetime)
+ exec(compile(ast.Module(body=[node],type_ignores=[]),'bot.py','exec'),ns)
+ settings=dict(truckKey='volvo-fh6',countryCode='GB',division='Transport',revision='new-truck',changedAt='2026-11-28T14:00:00Z')
+ updated=await ns['build_hub_career'](SimpleNamespace(id=42),settings)
+ assert updated['truckKey']=='volvo-fh6' and updated['preferencesStatus']=='Applied'
+ assert (await ns['build_hub_career'](SimpleNamespace(id=42)))['truckKey']=='volvo-fh6'
+ assert updated['appliedPreferenceRevision']=='new-truck'

@@ -137,12 +137,12 @@ def service_headers(method, path, body=''):
     signature=hmac.new(secret.encode(),f'{method}\n{path}\n{timestamp}\n{body}'.encode(),hashlib.sha256).hexdigest()
     return {'content-type':'application/json','x-at-timestamp':timestamp,'x-at-signature':signature}
 
-def valid_service_request(request):
+def valid_service_request(request, body=''):
     secret=os.getenv('AT_COMMAND_BRIDGE_SECRET','')
     if len(secret)<32 or os.getenv('AT_COMMAND_BRIDGE_ENABLED')!='true': return False
     stamp=request.headers.get('x-at-timestamp','')
     if not stamp.isdigit() or abs(time.time()-int(stamp))>300: return False
-    expected=hmac.new(secret.encode(),f'{request.method}\n{request.path_qs}\n{stamp}\n'.encode(),hashlib.sha256).hexdigest()
+    expected=hmac.new(secret.encode(),f'{request.method}\n{request.path_qs}\n{stamp}\n{body}'.encode(),hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected,request.headers.get('x-at-signature',''))
 
 async def refresh_hub_links(force=False):

@@ -800,6 +800,7 @@ async def start_public_integrations():
                 on_steam_failed=notify_steam_failure
             )
         integration_app.router.add_get("/api/driver-card", hub_card_response)
+        integration_app.router.add_post("/api/driver-career-settings", hub_settings_response)
         runner = web.AppRunner(integration_app,access_log=None)
         await runner.setup()
         site = web.TCPSite(runner, "0.0.0.0", port)
@@ -7991,6 +7992,23 @@ def validate_career_settings(member, profile, settings):
     earned=profile.get('race_permanent_achievements' if track=='race' else 'permanent_achievements',())
     if selected is not None and (selected not in tachograph.CLUBS or selected not in earned): return False,'Achievement not earned'
     return True,'Applied'
+
+
+async def hub_settings_response(request):
+    if request.content_length and request.content_length>8192:return web.Response(status=413)
+    body=await request.text()
+    if len(body)>8192:return web.Response(status=413)
+    if not website_company_bridge.valid_service_request(request,body):return web.Response(status=401,text='Invalid service signature')
+    try:
+        payload=json.loads(body);uid=str(payload.get('discordUserId',''));settings=payload['settings']
+        if not uid.isdigit() or not isinstance(settings,dict):raise ValueError('Invalid settings')
+    except (ValueError,KeyError,TypeError):return web.Response(status=400)
+    guild=bot.get_guild(GUILD_ID)
+    member=guild.get_member(int(uid)) if guild else None
+    if member is None or member.bot or db_pool is None:return web.Response(status=404)
+    data=await build_hub_career(member,settings)
+    if data is None:return web.Response(status=404)
+    return web.json_response({'profile':data},status=200 if data.get('preferencesStatus')=='Applied' else 409)
 
 
 async def hub_card_response(request):
