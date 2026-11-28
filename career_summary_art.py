@@ -11,9 +11,11 @@ FONT=ROOT/'assets/profile/fonts/LiberationSans-Bold.ttf'
 
 def render(data,avatar=None):
     truck=data.get('truckKey')
-    path=tachograph.ART/'trucks'/f'{truck}.webp' if truck in tachograph.available_trucks() else THEME/'aurora-cover.webp'
+    path=tachograph.ART/'landscapes'/f'{truck}.webp' if truck in tachograph.available_trucks() else THEME/'aurora-cover.webp'
     with Image.open(path) as source:
-        canvas=ImageOps.fit(source.convert('RGB'),SIZE,Image.Resampling.LANCZOS,centering=(.64,.5)).convert('RGBA')
+        canvas=Image.new('RGBA',SIZE,'#031624')
+        banner=source.convert('RGBA').resize((1000,334),Image.Resampling.LANCZOS)
+        canvas.alpha_composite(banner,(0,0))
     canvas.alpha_composite(Image.new('RGBA',SIZE,(2,14,26,202)))
     draw=ImageDraw.Draw(canvas)
     draw.rounded_rectangle((4,4,995,615),24,outline='#92e9ff',width=3)

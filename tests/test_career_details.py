@@ -174,3 +174,16 @@ async def test_website_settings_persist_for_the_target_driver():
  assert updated['truckKey']=='volvo-fh6' and updated['preferencesStatus']=='Applied'
  assert (await ns['build_hub_career'](SimpleNamespace(id=42)))['truckKey']=='volvo-fh6'
  assert updated['appliedPreferenceRevision']=='new-truck'
+
+def test_landscape_assets_cover_every_fleet_selection():
+ from PIL import Image
+ import career_summary_art
+ for key in tachograph.truck_keys():
+  path=tachograph.ART/'landscapes'/f'{key}.webp'
+  with Image.open(path) as artwork:
+   assert artwork.width/artwork.height>=2.9, key
+   artwork.verify()
+ # A selected truck uses the dedicated wide artwork rather than its portrait.
+ data=dict(name='Driver',truckKey='volvo-fh6')
+ with Image.open(career_summary_art.render(data)) as image:
+  assert image.size==(1000,620)
