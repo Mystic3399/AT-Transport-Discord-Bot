@@ -190,3 +190,19 @@ async def publish_careers(guild, builder):
             async with session.post('https://at-transport-ltd.com'+path,data=body.encode(),headers=service_headers('POST',path,body),allow_redirects=False) as response:
                 if response.status not in (200,202): raise RuntimeError(f'Career bridge HTTP {response.status}')
         print(f'WEBSITE DRIVER CAREERS PUBLISHED profiles={len(profiles)}',flush=True)
+
+async def fetch_hub_avatar(user_id):
+    """Fetch only the linked website profile picture, with a signed service request."""
+    if not cached_hub_link(user_id): return None
+    path=f'/api/integrations/driver-avatar?driver={int(user_id)}'
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.get('https://at-transport-ltd.com'+path,headers=service_headers('GET',path),allow_redirects=False) as response:
+                if response.status!=200 or response.headers.get('content-type','').split(';')[0] not in ('image/png','image/jpeg','image/webp','image/gif'):return None
+                chunks=[];size=0
+                async for chunk in response.content.iter_chunked(65536):
+                    size+=len(chunk)
+                    if size>5242880:return None
+                    chunks.append(chunk)
+                return b''.join(chunks)
+    except (aiohttp.ClientError,TimeoutError):return None

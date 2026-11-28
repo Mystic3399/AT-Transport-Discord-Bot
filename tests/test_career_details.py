@@ -107,3 +107,34 @@ async def test_career_projection_serializes_real_records_and_preserves_automatic
  assert result['deliveries'][0]['origin']=='Seattle'
  assert result['accounts'][-1]['provider']=='Drivers Hub'
  assert json.loads(json.dumps(result))['raceMiles']==18915.99
+
+@pytest.mark.asyncio
+async def test_themed_career_keeps_artwork_while_deliveries_change():
+ data=c.summarise([row(20,'2026-11-01T00:00:00+00:00') for _ in range(8)],datetime(2026,11,28,tzinfo=UK))
+ data.update(name='Mystic',driverNumber='001')
+ view=career_ui.CareerView(data,42,themed=True)
+ assert len(view.embeds())==2
+ assert view.embeds()[0].image.url=='attachment://at-career-summary.png'
+ assert len(view.embeds()[1].fields)==1
+ response=SimpleNamespace(edit_message=AsyncMock())
+ await view.go_next(SimpleNamespace(response=response))
+ args=response.edit_message.call_args.kwargs
+ assert 'attachments' not in args  # Discord retains the original uploaded artwork.
+ assert args['embeds'][0].image.url=='attachment://at-career-summary.png'
+ assert 'Page 2/2' in args['embeds'][1].fields[0].name
+ assert view.next.disabled
+
+
+def test_themed_artwork_renders_uploaded_photo_and_handles_long_identity():
+ from io import BytesIO
+ from PIL import Image
+ import career_summary_art
+ photo=BytesIO();Image.new('RGB',(30,50),'#dd1155').save(photo,'PNG')
+ data=dict(name='Long driver name '*12,driverNumber='001',role='Lead IT Server Support / Driver',division='Transport',realMiles=174023,raceMiles=18915.99,monthlyRealMiles=64984,targetPercent=649.8,targetStreak=3)
+ output=career_summary_art.render(data,photo.getvalue())
+ with Image.open(output) as actual:
+  assert actual.size==(1000,620)
+  assert actual.getpixel((110,210))==(221,17,85)
+ # An unreadable uploaded photo safely uses an initial instead.
+ with Image.open(career_summary_art.render(data,b'invalid')) as fallback:
+  assert fallback.size==(1000,620)

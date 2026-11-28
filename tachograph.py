@@ -187,8 +187,7 @@ def race_badge(miles, locked=False):
 @lru_cache(maxsize=12)
 def club_insignia(threshold, earned=True):
     key = CLUBS[threshold][0]
-    path = (ART/"design-details/mileage-club-medallion.webp"
-            if threshold == 40000 else ART/f"insignias/{key}.webp")
+    path = ART/f"insignias/{key}.webp"
     with Image.open(path) as source:
         medal = source.convert("RGBA")
     bounds = medal.getchannel("A").point(lambda value: 255 if value > 40 else 0).getbbox()

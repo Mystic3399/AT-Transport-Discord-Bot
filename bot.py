@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import tachograph
 import career_details
 import career_ui
+import career_summary_art
 import website_company_bridge
 import career_art
 import race_progression
@@ -7945,7 +7946,7 @@ async def assemble_hub_career(connection, member, profile, prefs):
         realAchievements=real_awards,raceAchievements=race_awards,
         featuredAchievement=selected or tachograph.current_club(real_awards),featuredTrack=selected_track if selected else 'real',featuredAutomatic=selected is None,
         monthlyPosition=monthly_position,allTimePosition=int(all_position) if all_position else None,
-        accounts=accounts,updatedAt=datetime.now(timezone.utc).isoformat())
+        accounts=accounts,avatarUrl=str(getattr(getattr(member,'display_avatar',None),'url','')) or None,updatedAt=datetime.now(timezone.utc).isoformat())
 
 
 async def build_hub_career(member, settings=None):
@@ -8027,8 +8028,14 @@ class CareerButton(discord.ui.DynamicItem[discord.ui.Button],template=r'at:caree
             data=await build_hub_career(member)
             if not data:
                 await interaction.followup.send('Driver profile unavailable.',ephemeral=True);return
-            view=career_ui.CareerView(data,interaction.user.id,website_company_bridge.cached_hub_link(self.user_id))
-            await interaction.followup.send(embed=view.embed(),view=view,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+            await website_company_bridge.refresh_hub_links()
+            avatar=await website_company_bridge.fetch_hub_avatar(self.user_id)
+            if avatar is None:
+                try:avatar=await member.display_avatar.with_size(256).read()
+                except (discord.HTTPException,AttributeError):avatar=None
+            artwork=await asyncio.to_thread(career_summary_art.render,data,avatar)
+            view=career_ui.CareerView(data,interaction.user.id,website_company_bridge.cached_hub_link(self.user_id),themed=True)
+            await interaction.followup.send(embeds=view.embeds(),file=discord.File(artwork,filename='at-career-summary.png'),view=view,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
         except Exception as error:
             print(f'CAREER DETAILS RETRY: {type(error).__name__}',flush=True)
             await interaction.followup.send('Unable to load career details. Please try again shortly.',ephemeral=True)
