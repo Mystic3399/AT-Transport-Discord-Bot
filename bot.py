@@ -17,6 +17,7 @@ import career_summary_art
 import website_company_bridge
 import career_art
 import race_progression
+import shared_driver_ranks
 import steam_profile_names
 import onboarding_flow
 import account_unlink
@@ -2740,8 +2741,14 @@ async def sync_member_progression_role(
         return {"status": "database_unavailable", "role_name": None}
     async with db_pool.acquire() as connection:
         active_link = await account_unlink.has_valid_tracking_link(connection, discord_user_id)
+        race_miles = None
+        retired_rank_ids = set()
+        if os.getenv('AT_V2_LINKED_TRUCKY_MILEAGE_ENABLED') == 'YES':
+            if active_link:
+                race_miles = await shared_driver_ranks.verified_race_miles(connection, discord_user_id)
+            retired_rank_ids = await shared_driver_ranks.legacy_rank_ids(connection, guild.id)
     if not active_link:
-        ladder_ids = {role_id for _, role_id, _ in PROGRESSION_ROLES if role_id}
+        ladder_ids = {role_id for _, role_id, _ in PROGRESSION_ROLES if role_id} | retired_rank_ids
         remove = [role for role in member.roles if role.id in ladder_ids]
         if remove:
             await member.remove_roles(*remove, reason="A&T tracking accounts unlinked")
@@ -2753,7 +2760,7 @@ async def sync_member_progression_role(
         target_role_id,
         target_role_name,
     ) = get_progression_role(
-        real_miles
+        shared_driver_ranks.equivalent_miles(real_miles, race_miles)
     )
 
     target_role = guild.get_role(
@@ -2779,7 +2786,7 @@ async def sync_member_progression_role(
         role
         for role in member.roles
         if (
-            role.id in progression_role_ids
+            role.id in (progression_role_ids | retired_rank_ids)
             and role.id != target_role_id
         )
     ]
@@ -7781,16 +7788,27 @@ async def sync_race_careers():
                     FROM unified_v2_production_mileage_totals t
                     WHERE EXISTS (
                         SELECT 1 FROM unified_provider_links p
+                        JOIN unified_driver_profiles d USING (discord_user_id)
                         WHERE p.discord_user_id=t.discord_user_id AND p.provider='trucky'
-                          AND p.verified_at IS NOT NULL)
+                          AND p.verified_at IS NOT NULL AND d.status='active')
                 """)
+                # Keep existing Race achievements and Hall of Fame roles, but
+                # stop creating or granting separate Race rank mirrors.
                 mapped = await race_progression.ensure_roles(connection,guild,
-                    PROGRESSION_ROLES,ACHIEVEMENT_ROLES,HALL_OF_FAME_ROLES)
+                    [],ACHIEVEMENT_ROLES,HALL_OF_FAME_ROLES)
+                mapped = {key: value for key, value in mapped.items() if key[0] != 'rank'}
                 count = 0
                 for row in drivers:
                     count += await race_progression.sync_driver(connection,guild,row['discord_user_id'],
-                        row['trucky_race_miles'],mapped,PROGRESSION_ROLES,ACHIEVEMENT_ROLES,HALL_OF_FAME_ROLES)
-                print(f"RACE CAREER SYNC: {count} drivers; {len(mapped)} separate roles ready", flush=True)
+                        row['trucky_race_miles'],mapped,[],ACHIEVEMENT_ROLES,HALL_OF_FAME_ROLES)
+                print(f"RACE CAREER SYNC: {count} drivers; existing achievement roles maintained", flush=True)
+        # Do not acquire a second pool connection while the award transaction
+        # holds its advisory lock. The shared role writer rechecks ownership.
+        for row in drivers:
+            try:
+                await sync_unified_driver_roles(guild, row['discord_user_id'])
+            except Exception as error:
+                print(f"SHARED RANK RETRY: {type(error).__name__}", flush=True)
     except Exception as error:
         print(f"RACE CAREER RETRY: {type(error).__name__}: {error}", flush=True)
 
@@ -7927,8 +7945,8 @@ async def assemble_hub_career(connection, member, profile, prefs):
     if selected not in earned: selected=None
     country=tachograph.countries().get(prefs.get('country_code'),{})
     number,name=tachograph.driver_identity(member.display_name)
-    def rank(value):
-        result=tachograph.progression(value)
+    def rank(value, *, race=False):
+        result=tachograph.progression(value, race=race)
         return {key:(math.ceil(value) if key=='remaining' else float(value) if key=='miles' else value) for key,value in result.items()} if result else None
     accounts=list(profile.get('linked_accounts',[]))
     accounts.extend([dict(provider='Discord',name=member.display_name,status='Linked')])
@@ -7943,7 +7961,7 @@ async def assemble_hub_career(connection, member, profile, prefs):
         availableTrucks=tachograph.available_trucks(),countryCode=prefs.get('country_code'),country=country.get('name','Not set'),
         realMiles=total,raceMiles=float(profile['trucky_race_miles']) if profile.get('trucky_race_miles') is not None else None,
         realJobs=int(profile.get('jobs_completed') or 0),longestJob=int(profile.get('longest_job_distance') or 0),
-        realRank=rank(total),raceRank=rank(profile.get('trucky_race_miles')),
+        realRank=rank(total),raceRank=rank(profile.get('trucky_race_miles'), race=True),
         realAchievements=real_awards,raceAchievements=race_awards,
         featuredAchievement=selected or tachograph.current_club(real_awards),featuredTrack=selected_track if selected else 'real',featuredAutomatic=selected is None,
         monthlyPosition=monthly_position,allTimePosition=int(all_position) if all_position else None,
