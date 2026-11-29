@@ -498,6 +498,36 @@ class LegacyWelcomeView(discord.ui.View):
             self.add_item(button)
 
 
+async def cache_welcome_image():
+    """Persist the supplied GIF before its Discord attachment URL expires."""
+    global WELCOME_IMAGE_FILE
+    if WELCOME_IMAGE_FILE.is_file():
+        return
+    import aiohttp
+    destination = DATA_FILE.parent / "welcome.gif"
+    temporary = destination.with_suffix(".gif.tmp")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(WELCOME_IMAGE_URL, allow_redirects=False) as response:
+                response.raise_for_status()
+                if response.content_length is not None and response.content_length > 10 * 1024 * 1024:
+                    raise ValueError("Welcome GIF exceeds 10 MiB")
+                payload = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    payload.extend(chunk)
+                    if len(payload) > 10 * 1024 * 1024:
+                        raise ValueError("Welcome GIF exceeds 10 MiB")
+                if not payload.startswith((b"GIF87a", b"GIF89a")):
+                    raise ValueError("Welcome image is not a GIF")
+        temporary.write_bytes(payload)
+        os.replace(temporary, destination)
+        WELCOME_IMAGE_FILE = destination
+        print("WELCOME GIF SAVED TO PERSISTENT STORAGE", flush=True)
+    except Exception as error:
+        temporary.unlink(missing_ok=True)
+        print(f"WELCOME GIF CACHE UNAVAILABLE: {type(error).__name__}; using supplied URL", flush=True)
+
+
 async def install(command_bot, guild_id):
     global client
     if os.getenv("AT_V2_ISOLATED_STAGING") == "YES" or guild_id != GUILD_ID:
@@ -511,6 +541,7 @@ async def install(command_bot, guild_id):
         if command_bot.tree.get_command(command.name):
             raise RuntimeError(f"Welcome command conflict: {command.name}")
     client = command_bot
+    await cache_welcome_image()
     for command in commands:
         command_bot.tree.add_command(command)
     command_bot.add_view(WelcomeRolesView())
