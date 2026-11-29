@@ -32,9 +32,35 @@ async def install(client, guild_id):
     async def on_message(message):
         if message.guild and message.guild.id == guild_id:
             await source.on_message(message)
+    async def on_member_join(member):
+        # Separate listener: never replace the Command Bot's existing
+        # returning-driver / career-role event.
+        if member.guild.id != guild_id or member.bot:
+            return
+        channel_ok = False
+        dm_ok = False
+        try:
+            channel_ok = await source.send_welcome(member)
+        except Exception as error:
+            print(f"WELCOME CHANNEL ERROR: {type(error).__name__}", flush=True)
+        try:
+            dm_ok = await source.send_welcome_dm(member)
+        except Exception as error:
+            print(f"WELCOME DM ERROR: {type(error).__name__}", flush=True)
+        print(f"WELCOME DELIVERY: channel={channel_ok} dm={dm_ok}", flush=True)
+
+    async def configured_guild_only(interaction):
+        return interaction.guild_id == guild_id
+
     for command in commands:
-        if command.name != "testwelcome":
-            client.tree.add_command(command)
+        if command.name == "testwelcome":
+            command.add_check(configured_guild_only)
+        client.tree.add_command(command)
+    # Register the original persistent button IDs so old messages work
+    # after a restart, and attach without replacing existing join logic.
+    client.add_view(source.RoleButtonsView())
+    client.add_listener(on_member_join, "on_member_join")
     client.add_listener(on_message, "on_message")
     client._driver_numbers_installed = True
     print("DRIVER NUMBER INTEGRATION READY", flush=True)
+    print("WELCOME INTEGRATION READY", flush=True)
