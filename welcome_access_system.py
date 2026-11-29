@@ -42,7 +42,12 @@ BLACKLIST_ALLOWED_ROLE_IDS = {
 # Banner image on the welcome embed.
 # Discord CDN links EXPIRE, so for a permanent image save the GIF as "welcome.gif" in the same folder as bot.py.
 # If that file exists the bot uploads it; otherwise it falls back to the link below.
-WELCOME_IMAGE_FILE = next((p for p in (Path("/driver-number-data/welcome.gif"), Path(__file__).parent / "welcome.gif", Path(__file__).parent / "wolf.gif") if p.is_file()), Path(__file__).parent / "welcome.gif")
+_stored_images = [p for p in (Path("/driver-number-data/welcome.gif"), Path("/driver-number-data/welcome.png")) if p.is_file()]
+WELCOME_IMAGE_FILE = max(_stored_images, key=lambda p: p.stat().st_mtime) if _stored_images else next((p for p in (Path(__file__).parent / "welcome.gif", Path(__file__).parent / "wolf.gif") if p.is_file()), Path(__file__).parent / "welcome.gif")
+WELCOME_SOURCE_CHANNEL_ID = 1562933497310744597
+WELCOME_SOURCE_ATTACHMENT_ID = 1573495210766368778
+WELCOME_SOURCE_LIMIT = 40 * 1024 * 1024
+WELCOME_UPLOAD_LIMIT = 8 * 1024 * 1024
 WELCOME_IMAGE_URL = (
     "https://cdn.discordapp.com/attachments/1562933497310744597/1573495210766368778/"
     "Continuous_cinematic_shot__the_exact_blue_aurora_wolf_Viking.gif"
@@ -498,34 +503,129 @@ class LegacyWelcomeView(discord.ui.View):
             self.add_item(button)
 
 
-async def cache_welcome_image():
-    """Persist the supplied GIF before its Discord attachment URL expires."""
+def _prepare_welcome_asset(payload):
+    """Keep the original image if it fits, or optimise GIF animation for Discord."""
+    from io import BytesIO
+    from PIL import Image
+    if not payload.startswith((b"GIF87a", b"GIF89a", b"\x89PNG\r\n\x1a\n")):
+        raise ValueError("Attach a genuine GIF or PNG image")
+    with Image.open(BytesIO(payload)) as image:
+        fmt = image.format
+        if fmt not in ("GIF", "PNG") or image.width * image.height > 4000000:
+            raise ValueError("Unsupported or oversized image dimensions")
+        frames = getattr(image, "n_frames", 1)
+        if frames > 600:
+            raise ValueError("Animation exceeds 600 frames")
+        suffix = ".gif" if fmt == "GIF" else ".png"
+        if len(payload) <= WELCOME_UPLOAD_LIMIT:
+            # Decode all frames to catch truncated/corrupt attachments.
+            for k in range(frames):
+                image.seek(k)
+                image.load()
+            return bytes(payload), suffix, frames, False
+        if fmt != "GIF":
+            raise ValueError("PNG exceeds the 8 MiB attachment limit")
+        # Preserve motion and elapsed time when reducing a large GIF.
+        from PIL import ImageOps
+        for width, step in ((960, 1), (768, 2), (640, 3), (480, 4), (320, 6)):
+            output = []
+            durations = []
+            for k in range(frames):
+                image.seek(k)
+                duration = max(20, int(image.info.get("duration", 100) or 100))
+                if k % step == 0:
+                    frame = ImageOps.contain(image.convert("RGB"), (width, width * 2), Image.Resampling.LANCZOS)
+                    output.append(frame.quantize(colors=128))
+                    durations.append(duration)
+                else:
+                    durations[-1] += duration
+            buffer = BytesIO()
+            output[0].save(buffer, format="GIF", save_all=True, append_images=output[1:],
+                           duration=durations, loop=image.info.get("loop", 0), optimize=True,
+                           disposal=2)
+            if buffer.tell() <= WELCOME_UPLOAD_LIMIT:
+                return buffer.getvalue(), ".gif", len(output), True
+    raise ValueError("Animation could not be reduced to Discord's attachment limit")
+
+
+async def _store_welcome_asset(payload):
     global WELCOME_IMAGE_FILE
-    if WELCOME_IMAGE_FILE.is_file():
-        return
+    data, suffix, frames, optimised = await asyncio.to_thread(_prepare_welcome_asset, payload)
+    destination = DATA_FILE.parent / ("welcome" + suffix)
+    temporary = destination.with_suffix(suffix + ".tmp")
+    temporary.write_bytes(data)
+    os.replace(temporary, destination)
+    WELCOME_IMAGE_FILE = destination
+    # The other extension is stale, so do not prefer it after a restart.
+    other = DATA_FILE.parent / ("welcome.png" if suffix == ".gif" else "welcome.gif")
+    other.unlink(missing_ok=True)
+    print(f"WELCOME IMAGE SAVED: format={suffix} bytes={len(data)} frames={frames} optimised={optimised}", flush=True)
+    return frames, optimised
+
+
+async def _download_welcome_url(url):
     import aiohttp
-    destination = DATA_FILE.parent / "welcome.gif"
-    temporary = destination.with_suffix(".gif.tmp")
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
+        async with session.get(url, allow_redirects=False) as response:
+            response.raise_for_status()
+            if response.content_length is not None and response.content_length > WELCOME_SOURCE_LIMIT:
+                raise ValueError("Source attachment exceeds 40 MiB")
+            payload = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                payload.extend(chunk)
+                if len(payload) > WELCOME_SOURCE_LIMIT:
+                    raise ValueError("Source attachment exceeds 40 MiB")
+    return bytes(payload)
+
+
+async def cache_welcome_image():
+    """Recover the exact original attachment, including a renewed CDN URL."""
+    if WELCOME_IMAGE_FILE.is_file():
+        print("WELCOME IMAGE PERSISTENT STORAGE READY", flush=True)
+        return
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-            async with session.get(WELCOME_IMAGE_URL, allow_redirects=False) as response:
-                response.raise_for_status()
-                if response.content_length is not None and response.content_length > 10 * 1024 * 1024:
-                    raise ValueError("Welcome GIF exceeds 10 MiB")
-                payload = bytearray()
-                async for chunk in response.content.iter_chunked(65536):
-                    payload.extend(chunk)
-                    if len(payload) > 10 * 1024 * 1024:
-                        raise ValueError("Welcome GIF exceeds 10 MiB")
-                if not payload.startswith((b"GIF87a", b"GIF89a")):
-                    raise ValueError("Welcome image is not a GIF")
-        temporary.write_bytes(payload)
-        os.replace(temporary, destination)
-        WELCOME_IMAGE_FILE = destination
-        print("WELCOME GIF SAVED TO PERSISTENT STORAGE", flush=True)
+        payload = await _download_welcome_url(WELCOME_IMAGE_URL)
+        await _store_welcome_asset(payload)
+        return
     except Exception as error:
-        temporary.unlink(missing_ok=True)
-        print(f"WELCOME GIF CACHE UNAVAILABLE: {type(error).__name__}; using supplied URL", flush=True)
+        print(f"WELCOME ORIGINAL URL UNAVAILABLE: {type(error).__name__}: {error}", flush=True)
+    try:
+        channel = await client.fetch_channel(WELCOME_SOURCE_CHANNEL_ID)
+        if channel.guild.id != GUILD_ID:
+            raise ValueError("Source channel is not in configured guild")
+        async for message in channel.history(limit=200):
+            for attachment in message.attachments:
+                if attachment.id != WELCOME_SOURCE_ATTACHMENT_ID:
+                    continue
+                if attachment.size > WELCOME_SOURCE_LIMIT:
+                    raise ValueError("Source attachment exceeds 40 MiB")
+                await _store_welcome_asset(await _download_welcome_url(attachment.url))
+                return
+        raise ValueError("Original attachment not found in recent history")
+    except Exception as error:
+        print(f"WELCOME IMAGE RECOVERY UNAVAILABLE: {type(error).__name__}: {error}", flush=True)
+
+
+@tree.command(name="setwelcomeimage", description="Save a GIF or PNG permanently for welcome messages")
+@app_commands.default_permissions(administrator=True)
+async def setwelcomeimage(interaction: discord.Interaction, image: discord.Attachment):
+    if interaction.guild_id != GUILD_ID or not interaction.user.guild_permissions.administrator:
+        await interaction.response.send_message("Only A&T administrators can use this command.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    try:
+        if image.size > WELCOME_SOURCE_LIMIT:
+            raise ValueError("Image must be 40 MiB or smaller.")
+        frames, optimised = await _store_welcome_asset(await _download_welcome_url(image.url))
+        detail = f"{frames} animation frames" if frames > 1 else "single-frame image"
+        await interaction.followup.send(
+            f"Welcome image saved permanently ({detail}{', optimised for Discord' if optimised else ''}). Run /testwelcome to preview.",
+            ephemeral=True)
+    except ValueError as error:
+        await interaction.followup.send(str(error), ephemeral=True)
+    except Exception as error:
+        print(f"WELCOME IMAGE UPLOAD FAILED: {type(error).__name__}", flush=True)
+        await interaction.followup.send("Unable to save the image. The existing welcome image was retained.", ephemeral=True)
 
 
 async def install(command_bot, guild_id):
