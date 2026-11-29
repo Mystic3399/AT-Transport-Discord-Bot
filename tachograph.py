@@ -3,6 +3,7 @@ import json
 import random
 import re
 from decimal import Decimal
+from shared_driver_ranks import race_threshold
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -160,18 +161,23 @@ def badge(miles, locked):
 
 
 
-def progression(value):
-    """Return a track's rank from its own credited total, preserving unavailable."""
+def progression(value, *, race=False):
+    """Track-specific requirements; badge keys remain the existing Real thresholds."""
     if value is None:
         return None
     miles = Decimal(str(value))
     if not miles.is_finite() or miles < 0:
         raise ValueError("Mileage must be finite and nonnegative")
-    index = max(i for i, threshold in enumerate(MILES) if miles >= threshold)
-    target = MILES[index + 1] if index + 1 < len(MILES) else None
-    return dict(miles=miles, current=MILES[index], name=RANK_NAMES[index],
-                target=target, next_name=RANK_NAMES[index + 1] if target else None,
-                remaining=max(Decimal(0), Decimal(target or miles) - miles))
+    thresholds = tuple(map(race_threshold, MILES)) if race else MILES
+    index = max(i for i, threshold in enumerate(thresholds) if miles >= threshold)
+    target = thresholds[index + 1] if index + 1 < len(thresholds) else None
+    result = dict(miles=miles, current=MILES[index], name=RANK_NAMES[index],
+                  target=target, next_name=RANK_NAMES[index + 1] if target else None,
+                  remaining=max(Decimal(0), Decimal(target or miles) - miles))
+    if race:
+        result.update(current_miles=thresholds[index],
+                      target_badge=MILES[index + 1] if target else None)
+    return result
 
 
 @lru_cache(maxsize=44)
@@ -359,11 +365,11 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
             caption = f'NEXT · {track["next_name"].upper()} · {remaining:,} MI'
         text(label_x,bar_y+(16 if compact else 18),caption,9 if compact else 10,accent,width=width)
         if compact and track["target"]:
-            image(maker(track["target"], True), (right-79,y+10,71,bottom-y-20))
+            image(maker(track.get("target_badge", track["target"]), True), (right-79,y+10,71,bottom-y-20))
 
     real = max(0,int(profile.get("real_miles") or 0))
     real_track = progression(real)
-    race_track = progression(profile.get("trucky_race_miles"))
+    race_track = progression(profile.get("trucky_race_miles"), race=True)
     if side == "front":
         asset(ART/"company-logo.webp",(30,20,254,110))
         metal(382 if side=="front" else 335,45,
@@ -572,7 +578,7 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
                 draw.rounded_rectangle((x,y,x+86,y+112),5,fill="#103755",
                                        outline=CYAN if real_current else AMBER,width=2)
             earned_real = real >= miles
-            earned_race = race_track is not None and race_track["miles"] >= miles
+            earned_race = race_track is not None and race_track["miles"] >= race_threshold(miles)
             if earned_race and (race_current or not earned_real):
                 image(race_badge(miles),(x+3,y+3,80,87))
             else:
