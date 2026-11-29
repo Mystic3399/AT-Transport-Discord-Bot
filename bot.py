@@ -7822,7 +7822,7 @@ async def deliver_race_achievements(guild):
                 lines.append(f"**{remaining:,} Race mi** to **{next_role[2]}**.")
             else:
                 lines.append("Highest Race rank reached.")
-        caption = discord.Embed(description="\\n".join(lines), colour=discord.Colour.gold()
+        caption = discord.Embed(description="\n".join(lines), colour=discord.Colour.gold()
             if permanent else discord.Colour.from_rgb(31, 78, 121))
         try:
             await send_achievement_post(channel, caption,
