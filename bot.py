@@ -22,6 +22,7 @@ import race_announcements
 import steam_profile_names
 import onboarding_flow
 import account_unlink
+import welcome_access_system
 
 import aiohttp
 import asyncpg
@@ -483,6 +484,8 @@ async def sync_member_role_category_dividers(member):
     if member.guild.id != GUILD_ID:
         return {"added": 0, "removed": 0, "missing": []}
 
+    if welcome_access_system.is_restricted(member):
+        return {"added": 0, "removed": 0, "missing": [], "skipped": 1}
     bot_member = member.guild.me
     if (bot_member is None or not bot_member.guild_permissions.manage_roles
             or member.id == member.guild.owner_id
@@ -1104,6 +1107,12 @@ class ATCommandBot(commands.Bot):
         except Exception:
             import traceback
             print("DRIVER NUMBER INTEGRATION FAILED", flush=True)
+            traceback.print_exc()
+        try:
+            await welcome_access_system.install(self, GUILD_ID)
+        except Exception:
+            import traceback
+            print("WELCOME ACCESS INTEGRATION FAILED", flush=True)
             traceback.print_exc()
 
     async def close(self):
@@ -1835,6 +1844,8 @@ async def sync_member_permanent_roles(guild, discord_user_id, real_miles, *, com
     member = guild.get_member(discord_user_id)
     if member is None:
         return {"status": "member_missing"}
+    if welcome_access_system.is_restricted(member):
+        return {"status": "server_verification_pending"}
     if db_pool is None:
         return {"status": "database_unavailable"}
     async with db_pool.acquire() as connection:
@@ -2207,6 +2218,8 @@ async def sync_competition_role(guild, period_type, role_id):
             period_type,
         )
     winner = guild.get_member(int(winner_id)) if winner_id else None
+    if winner is not None and welcome_access_system.is_restricted(winner):
+        winner = None
     if winner is not None:
         async with db_pool.acquire() as connection:
             if not await account_unlink.has_valid_tracking_link(connection, winner.id):
@@ -2740,6 +2753,9 @@ async def sync_member_progression_role(
                 "status": "member_missing",
                 "role_name": None,
             }
+
+    if welcome_access_system.is_restricted(member):
+        return {"status": "server_verification_pending", "role_name": None}
 
     # Every role writer, including startup, webhooks, manual recovery and
     # milestone replay, must re-check the current link before granting ranks.
@@ -3892,14 +3908,17 @@ async def before_application_command_retry():
 
 @bot.event
 async def on_member_join(member):
-    """Restore earned permanent roles and Active status when a driver returns."""
+    """Reset server access on every human join, preserving saved career records."""
     if member.guild.id != GUILD_ID or os.getenv("AT_V2_ISOLATED_STAGING") == "YES":
         return
-    try:
-        await sync_member_role_category_dividers(member)
-    except (discord.Forbidden, discord.HTTPException) as error:
-        print(f"ROLE DIVIDER MEMBER-JOIN SYNC ERROR: {member.id}: {error}")
+    if getattr(bot, "_welcome_v2_installed", False):
+        await welcome_access_system.on_member_join(member)
 
+
+async def restore_returning_driver_after_verify(member):
+    """Restore earned career roles only after server verification."""
+    if welcome_access_system.is_restricted(member):
+        return
     if member.guild.id != GUILD_ID or db_pool is None:
         return
     async with db_pool.acquire() as connection:
@@ -3931,6 +3950,7 @@ async def on_member_join(member):
     except Exception as error:
         print(f"LEADERBOARD MEMBER-JOIN REFRESH ERROR: {error}")
 
+
 @bot.event
 async def on_member_update(before, after):
     """Keep decorative divider roles aligned with functional roles."""
@@ -3939,6 +3959,16 @@ async def on_member_update(before, after):
     before_role_ids = {role.id for role in before.roles}
     after_role_ids = {role.id for role in after.roles}
     booster_changed = before.premium_since != after.premium_since
+    if getattr(bot, "_welcome_v2_installed", False) and after.guild.id == GUILD_ID:
+        try:
+            await welcome_access_system.on_member_update(before, after)
+        except Exception as error:
+            print(f"WELCOME MEMBER UPDATE ERROR: {type(error).__name__}", flush=True)
+        if (welcome_access_system.UNVERIFIED_ROLE_ID in before_role_ids
+                and welcome_access_system.UNVERIFIED_ROLE_ID not in after_role_ids
+                and welcome_access_system.VERIFIED_ROLE_ID in after_role_ids
+                and not welcome_access_system.is_restricted(after)):
+            await restore_returning_driver_after_verify(after)
 
     if before_role_ids == after_role_ids and not booster_changed:
         return
