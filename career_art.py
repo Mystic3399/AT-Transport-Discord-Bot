@@ -4,7 +4,7 @@ from io import BytesIO
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from tachograph import ART, ROOT, CLUBS, badge
+from tachograph import ART, ROOT, CLUBS, badge, race_badge
 
 WHITE = "#eef7ff"
 BLUE = "#53d7ff"
@@ -88,15 +88,16 @@ def hall_of_fame(inductees):
     return encode(canvas)
 
 
-def achievement(name, title, miles, *, permanent=False):
+def achievement(name, title, miles, *, permanent=False, race=False, badge_threshold=None):
+    badge_key = miles if badge_threshold is None else badge_threshold
     with Image.open(CAREER_ART / "achievement.webp") as source:
         canvas = source.convert("RGB")
     if permanent:
-        key = CLUBS.get(miles, ("achievement", ""))[0]
+        key = CLUBS.get(badge_key, ("achievement", ""))[0]
         with Image.open(ART / "insignias" / f"{key}.webp") as source:
             emblem = source.convert("RGBA")
     else:
-        emblem = badge(miles, False)
+        emblem = race_badge(badge_key, False) if race else badge(badge_key, False)
     bounds = emblem.getbbox()
     if bounds:
         emblem = emblem.crop(bounds)
@@ -104,5 +105,5 @@ def achievement(name, title, miles, *, permanent=False):
     canvas.paste(emblem, (475 - emblem.width // 2, 640 - emblem.height), emblem)
     draw = ImageDraw.Draw(canvas)
     label(draw, (491, 753), name.upper(), 61, SILVER, width=620, anchor="mm")
-    label(draw, (491, 811), f"{miles:,} REAL MILES", 49, GOLD, width=675, anchor="mm")
+    label(draw, (491, 811), f"{miles:,} {'RACE' if race else 'REAL'} MILES", 49, GOLD, width=675, anchor="mm")
     return encode(canvas)
