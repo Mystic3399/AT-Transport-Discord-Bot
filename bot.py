@@ -18,6 +18,7 @@ import website_company_bridge
 import career_art
 import race_progression
 import shared_driver_ranks
+import race_announcements
 import steam_profile_names
 import onboarding_flow
 import account_unlink
@@ -1071,6 +1072,7 @@ async def setup_database():
     async with pool.acquire() as connection:
         await connection.execute(tachograph.SCHEMA)
         await connection.execute(race_progression.SCHEMA)
+        await connection.execute(race_announcements.SCHEMA)
         await connection.execute(steam_profile_names.SCHEMA)
         await connection.execute(onboarding_flow.SCHEMA)
         await connection.execute(account_unlink.SCHEMA)
@@ -1889,10 +1891,14 @@ def build_achievement_embed(member, discord_user_id, achievement, real_miles):
     return discord.Embed(description="\n".join(lines), colour=discord.Colour.gold())
 
 
-async def send_achievement_post(channel, caption, filename, name, award, miles, *, permanent=False):
+async def send_achievement_post(channel, caption, filename, name, award, miles, *, permanent=False,
+                                race=False, badge_threshold=None):
     image_embed = discord.Embed(colour=caption.colour)
+    options = {"permanent": permanent}
+    if race:
+        options.update(race=True, badge_threshold=badge_threshold)
     artwork = await career_art_file(
-        image_embed, filename, career_art.achievement, name, award, miles, permanent=permanent,
+        image_embed, filename, career_art.achievement, name, award, miles, **options,
     )
     if artwork:
         await channel.send(embeds=[image_embed, caption], file=artwork)
@@ -7769,6 +7775,78 @@ async def before_card_account_names():
     await bot.wait_until_ready()
 
 
+async def deliver_race_achievements(guild):
+    """Backfill and retry Race milestones in the existing announcement channel."""
+    if MILESTONE_ANNOUNCEMENT_CHANNEL_ID is None:
+        return
+    member_ids = active_driver_ids(guild)
+    if not member_ids:
+        return
+    channel = await get_discord_channel(MILESTONE_ANNOUNCEMENT_CHANNEL_ID)
+    if channel is None or getattr(channel, "guild", None) != guild:
+        return
+
+    async with db_pool.acquire() as connection:
+        async with connection.transaction():
+            drivers = await connection.fetch("""
+                SELECT t.discord_user_id,t.trucky_race_miles
+                FROM unified_v2_production_mileage_totals t
+                WHERE t.discord_user_id=ANY($1::bigint[]) AND EXISTS (
+                    SELECT 1 FROM unified_provider_links l
+                    JOIN unified_driver_profiles p USING(discord_user_id)
+                    WHERE l.discord_user_id=t.discord_user_id AND l.provider='trucky'
+                      AND l.verified_at IS NOT NULL AND p.status='active')
+            """, member_ids)
+            for row in drivers:
+                await race_announcements.enqueue(connection, row["discord_user_id"],
+                    row["trucky_race_miles"], PROGRESSION_ROLES, ACHIEVEMENT_ROLES)
+
+    async def send(award):
+        member = guild.get_member(award["discord_user_id"])
+        if member is None or member.bot:
+            return False
+        threshold, name = award["threshold"], award["award_name"]
+        permanent = award["kind"] == "achievement"
+        lines = [f"Congratulations, {member.mention}! **{name}** earned at **{threshold:,} Race Miles**."]
+        if permanent:
+            hall_tier = get_hall_of_fame_tier(award["race_miles"])
+            if hall_tier and threshold in {250000, 500000, 1000000}:
+                lines.append(f"Hall of Fame • **{hall_tier[2]} (Race Mileage)**")
+            if threshold == 40000:
+                lines.append("Company Mods access requires 40,000 Real Miles or 60,000 verified Trucky Race Miles.")
+        else:
+            next_role = next((role for role in PROGRESSION_ROLES
+                if shared_driver_ranks.race_threshold(role[0]) > award["race_miles"]), None)
+            if next_role:
+                remaining = math.ceil(shared_driver_ranks.race_threshold(next_role[0]) - award["race_miles"])
+                lines.append(f"**{remaining:,} Race mi** to **{next_role[2]}**.")
+            else:
+                lines.append("Highest Race rank reached.")
+        caption = discord.Embed(description="\\n".join(lines), colour=discord.Colour.gold()
+            if permanent else discord.Colour.from_rgb(31, 78, 121))
+        try:
+            await send_achievement_post(channel, caption,
+                "race-permanent-achievement.png" if permanent else "race-rank-milestone.png",
+                member.display_name, name, threshold, permanent=permanent,
+                race=True, badge_threshold=award["badge_threshold"])
+        except (discord.Forbidden, discord.HTTPException) as error:
+            print(f"RACE ANNOUNCEMENT RETRY: {type(error).__name__}", flush=True)
+            return False
+        return True
+
+    # Bound historical catch-up and commit each successful message separately.
+    # Row locking prevents duplicate sends by overlapping Railway workers.
+    sent = 0
+    for _ in range(10):
+        async with db_pool.acquire() as connection:
+            async with connection.transaction():
+                if not await race_announcements.deliver_one(connection, member_ids, send):
+                    break
+                sent += 1
+    if sent:
+        print(f"RACE ACHIEVEMENT ANNOUNCEMENTS: {sent} delivered", flush=True)
+
+
 @tasks.loop(minutes=5)
 async def sync_race_careers():
     if (db_pool is None or os.getenv('AT_V2_ISOLATED_STAGING') == 'YES'
@@ -7811,6 +7889,10 @@ async def sync_race_careers():
                 print(f"SHARED RANK RETRY: {type(error).__name__}", flush=True)
     except Exception as error:
         print(f"RACE CAREER RETRY: {type(error).__name__}: {error}", flush=True)
+    try:
+        await deliver_race_achievements(guild)
+    except Exception as error:
+        print(f"RACE ANNOUNCEMENT DELIVERY RETRY: {type(error).__name__}: {error}", flush=True)
 
 
 @sync_race_careers.before_loop
