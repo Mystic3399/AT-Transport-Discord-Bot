@@ -1114,6 +1114,13 @@ class ATCommandBot(commands.Bot):
             import traceback
             print("WELCOME ACCESS INTEGRATION FAILED", flush=True)
             traceback.print_exc()
+        try:
+            from member_leave_logger import install as install_leave_logger
+            await install_leave_logger(self, GUILD_ID)
+        except Exception:
+            import traceback
+            print("MEMBER LEAVE LOGGER INTEGRATION FAILED", flush=True)
+            traceback.print_exc()
 
     async def close(self):
         global public_http_runner
