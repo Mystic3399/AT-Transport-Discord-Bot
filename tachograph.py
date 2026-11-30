@@ -619,19 +619,21 @@ def company_role(member, guild_id=None):
     if getattr(getattr(member,"guild",None),"owner_id",None) == member.id:
         return "OWNER / DRIVER"
     priorities = (
-        (("co owner", "chief operator", "chief operating"), "CO-OWNER / DRIVER"),
-        (("owner", "chief executive", "founder"), "OWNER / DRIVER"),
+        (("co owner", "chief operator", "chief operating", "coo", "co founder"), "CO-OWNER / DRIVER"),
+        (("owner", "owners", "chief executive", "ceo", "founder"), "OWNER / DRIVER"),
+        (("general manager", "general management"), "GENERAL MANAGER / DRIVER"),
+        (("hr manager", "human resources manager", "human resource manager", "hr management"), "HR MANAGER / DRIVER"),
+        (("recruitment manager", "recruitment management"), "RECRUITMENT MANAGER / DRIVER"),
+        (("event manager", "events manager", "event management", "events management"), "EVENTS MANAGER / DRIVER"),
+        (("night shift operations manager", "night shift operations", "night shift ops", "night shift manager"), "NIGHT SHIFT MANAGER / DRIVER"),
+        (("operations manager", "operations management"), "OPERATIONS MANAGER / DRIVER"),
+        (("discord manager", "server manager"), "SERVER MANAGER / DRIVER"),
         (("lead it server support",), "LEAD IT SERVER SUPPORT / DRIVER"),
         (("lead it support", "it support lead", "head of it"), "LEAD IT SUPPORT / DRIVER"),
         (("it support",), "IT SUPPORT / DRIVER"),
-        (("recruitment manager", "recruitment management"), "RECRUITMENT MANAGER / DRIVER"),
-        (("event manager", "events manager"), "EVENTS MANAGER / DRIVER"),
-        (("server manager",), "SERVER MANAGER / DRIVER"),
-        (("night shift operations manager", "night shift manager"), "NIGHT SHIFT MANAGER / DRIVER"),
-        (("operations manager",), "OPERATIONS MANAGER / DRIVER"),
         (("management", "manager"), "MANAGEMENT / DRIVER"),
         (("dispatcher",), "DISPATCHER / DRIVER"),
-        (("moderator", "admin"), "STAFF / DRIVER"),
+        (("moderator", "moderators", "admin", "administrator"), "STAFF / DRIVER"),
     )
     names=[]
     for role in member.roles:
