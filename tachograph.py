@@ -437,13 +437,13 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
         draw.line((345,385,924,385),fill="#4696b4",width=1)
         draw.line((345,449,924,449),fill="#4696b4",width=1)
         race=profile.get("trucky_race_miles")
-        values=(("REAL MILES",f"{real:,}"),("TRUCKY RACE",f"{int(Decimal(str(race))):,}" if race is not None else "Unavailable"),("REAL JOBS",str(profile.get("jobs_completed",0))))
+        values=(("REAL MILES",f"{real:,}"),("TRUCKY RACE",f"{int(Decimal(str(race))):,}" if race is not None else "Unavailable"),("REAL JOBS",str(profile.get("jobs_completed",0))),("TOTAL JOBS",str(profile.get("total_jobs",profile.get("jobs_completed",0)))))
         for i,(label,value) in enumerate(values):
-            x=360+i*192
-            detail(("road-icon","trophy-icon","jobs-icon")[i],(x,398,39,38))
-            text(x+58,395,label,13,CYAN,width=130)
-            metal(x+58,414,value,25,width=126)
-            draw.line((x-15,396,x-15,438),fill="#4789a7",width=1)
+            x=350+i*145
+            detail(("road-icon","trophy-icon","jobs-icon","jobs-icon")[i],(x,402,27,29))
+            text(x+35,395,label,12,CYAN,width=104)
+            metal(x+35,414,value,23,width=102)
+            draw.line((x-5,396,x-5,438),fill="#4789a7",width=1)
         panel((329,451,922,473))
         latest = profile.get("latest_award")
         text(342,455,"LATEST AWARD · " + latest if latest else "LATEST AWARD · NONE RECORDED",

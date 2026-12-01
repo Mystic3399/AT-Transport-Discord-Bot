@@ -7666,10 +7666,16 @@ async def fetch_driver_profile_stats(connection, discord_user_id):
                              account_id=row['trucky_account_id'],
                              status='Verified' if row.get('trucky_verified') else 'Linked'))
     linked_race = linked_real = None
+    credited_race_jobs = 0
     if os.getenv('AT_V2_LINKED_TRUCKY_MILEAGE_ENABLED') == 'YES':
         if await connection.fetchval("SELECT to_regclass('public.unified_v2_production_mileage_totals') IS NOT NULL"):
             linked_race = await connection.fetchval('SELECT trucky_race_miles FROM unified_v2_production_mileage_totals WHERE discord_user_id=$1', discord_user_id)
             if await connection.fetchval("SELECT to_regclass('public.unified_v2_production_credit_ledger') IS NOT NULL"):
+                credited_race_jobs = int(await connection.fetchval(
+                    """SELECT COUNT(*) FROM unified_v2_production_credit_ledger
+                       WHERE discord_user_id=$1 AND provider='trucky'
+                         AND mileage_type='race' AND miles>0""", discord_user_id,
+                ) or 0)
                 linked_real = await connection.fetchval(
                     """SELECT SUM(miles) FROM unified_v2_production_credit_ledger
                        WHERE discord_user_id=$1 AND provider='trucky' AND mileage_type='real'""",
@@ -7717,6 +7723,7 @@ async def fetch_driver_profile_stats(connection, discord_user_id):
         "trucky_real_miles": str(linked_real) if linked_real is not None else None,
         "trucky_race_miles": str(credited["trucky_race_miles"]) if credited else (str(linked_race) if linked_race is not None else None),
         "jobs_completed": max(int(row["jobs_completed"] or 0), 0),
+        "total_jobs": max(int(row["jobs_completed"] or 0), 0) + credited_race_jobs,
         "average_job_distance": max(
             int(row["average_job_distance"] or 0), 0
         ),
