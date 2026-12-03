@@ -40,8 +40,8 @@ async def test_publishes_to_selected_channel_with_private_receipt(monkeypatch):
  source=Channel();target=Channel();i=interaction(source)
  await c.publish(i,'Title','!confirm',None,target,100,set())
  target.send.assert_awaited_once();source.send.assert_not_awaited()
- assert target.send.call_args.kwargs['embeds'][0].image.url=='attachment://at-copyembed-banner.webp'
- assert '!confirm' in target.send.call_args.kwargs['embeds'][1].description
+ assert target.send.call_args.kwargs['embed'].image.url=='attachment://at-copyembed-banner.webp'
+ assert '!confirm' in target.send.call_args.kwargs['embed'].description
  assert target.send.call_args.kwargs['file'].filename=='at-copyembed-banner.webp'
  assert target.send.call_args.kwargs['allowed_mentions'].everyone is False
  assert target.send.call_args.kwargs['allowed_mentions'].users is False
@@ -79,3 +79,29 @@ async def test_slash_registration():
  assert [p.name for p in command.parameters]==['title','text','description','channel']
  assert [p.required for p in command.parameters]==[True,True,False,False]
  await bot.close()
+
+@pytest.mark.asyncio
+async def test_plain_text_button_is_private_exact_and_persistent():
+ view=c.CopyTextView(100)
+ assert view.is_persistent()
+ assert view.children[0].label=='Get Copyable Text'
+ i=NS(guild_id=100,message=NS(author=NS(id=99),embeds=[c.make_embed('Join','$getnumber','Instructions')]),client=NS(user=NS(id=99)),response=NS(send_message=AsyncMock()))
+ await view.children[0].callback(i)
+ args=i.response.send_message.call_args
+ assert args.args==('$getnumber',)
+ assert args.kwargs['ephemeral'] and args.kwargs['suppress_embeds']
+ assert args.kwargs['allowed_mentions'].everyone is False
+ # A fresh view after a restart recovers text from the post, not memory.
+ i.message.embeds=[c.make_embed('Support','!confirm\nsecond line')]
+ await c.CopyTextView(100).children[0].callback(i)
+ assert i.response.send_message.call_args.args==('!confirm\nsecond line',)
+
+@pytest.mark.asyncio
+async def test_copy_button_long_text_file_and_guild_guard():
+ i=NS(guild_id=100,message=NS(author=NS(id=99),embeds=[c.make_embed('Recruitment','x'*3500)]),client=NS(user=NS(id=99)),response=NS(send_message=AsyncMock()))
+ await c.CopyTextView(100).children[0].callback(i)
+ assert i.response.send_message.call_args.kwargs['file'].filename=='copyable-text.txt'
+ assert i.response.send_message.call_args.kwargs['ephemeral']
+ i.guild_id=200
+ await c.CopyTextView(100).children[0].callback(i)
+ assert 'only available' in i.response.send_message.call_args.args[0]

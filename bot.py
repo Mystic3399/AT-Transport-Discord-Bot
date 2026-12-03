@@ -1101,6 +1101,7 @@ intents.message_content = True
 class ATCommandBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(TachographFlip, CareerButton)
+        self.add_view(staff_copyembed.CopyTextView(GUILD_ID))
         try:
             from driver_number_integration import install
             await install(self, GUILD_ID)
