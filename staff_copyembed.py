@@ -1,8 +1,12 @@
 """Staff publishing tool for branded, copyable plain text in Discord."""
 import re
+from pathlib import Path
+from contextlib import closing
 import unicodedata
 import discord
 from discord import app_commands
+
+BANNER=Path(__file__).resolve().parent/'assets/branding/copyembed-banner.webp'
 
 STAFF_NAMES={
  'owner','co owner','owner chief executive officer','co owner chief operator officer',
@@ -42,8 +46,8 @@ async def publish(interaction,title,text,description,channel,guild_id,role_ids):
     send_permission='send_messages_in_threads' if isinstance(target,discord.Thread) else 'send_messages'
     if not member_perms.view_channel or not getattr(member_perms,send_permission):
         await interaction.response.send_message('You need permission to view and send messages in the destination channel.',ephemeral=True);return
-    if not bot_perms.view_channel or not getattr(bot_perms,send_permission) or not bot_perms.embed_links:
-        await interaction.response.send_message('A&T Command needs View Channel, Send Messages and Embed Links in that channel.',ephemeral=True);return
+    if not bot_perms.view_channel or not getattr(bot_perms,send_permission) or not bot_perms.embed_links or not bot_perms.attach_files:
+        await interaction.response.send_message('A&T Command needs View Channel, Send Messages, Embed Links and Attach Files in that channel.',ephemeral=True);return
     if isinstance(target,discord.Thread) and (target.archived or target.locked):
         await interaction.response.send_message('Choose an open, unlocked thread or a text channel.',ephemeral=True);return
     try:embed=make_embed(title,text,description)
@@ -53,8 +57,11 @@ async def publish(interaction,title,text,description,channel,guild_id,role_ids):
         embed.set_author(name='A&T TRANSPORT LTD',icon_url=str(interaction.client.user.display_avatar.url))
     await interaction.response.defer(ephemeral=True,thinking=True)
     try:
-        message=await target.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
-    except discord.HTTPException:
+        banner=discord.Embed(colour=0x1B84D7)
+        banner.set_image(url='attachment://at-copyembed-banner.webp')
+        with closing(discord.File(BANNER,filename='at-copyembed-banner.webp')) as artwork:
+            message=await target.send(embeds=[banner,embed],file=artwork,allowed_mentions=discord.AllowedMentions.none())
+    except (discord.HTTPException,OSError):
         await interaction.followup.send('The embed could not be published. Check channel permissions and try again.',ephemeral=True);return
     await interaction.followup.send(f'Published in {target.mention}: {message.jump_url}',ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 

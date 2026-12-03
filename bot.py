@@ -1135,6 +1135,9 @@ bot = ATCommandBot(
     intents=intents,
 )
 
+import driver_number_roles
+driver_number_roles.register(bot, GUILD_ID)
+
 import staff_copyembed
 staff_copyembed.register(bot, GUILD_ID, VERIFICATION_STAFF_ROLE_IDS | {
     int(value.strip()) for value in os.getenv('COPYEMBED_STAFF_ROLE_IDS','').split(',') if value.strip().isdigit()

@@ -29,7 +29,7 @@ class Channel:
  def __init__(self,viewer=True,bot=True,guild_id=100):
   self.guild=NS(id=guild_id);self.viewer=viewer;self.bot=bot;self.mention='#test'
   self.send=AsyncMock(return_value=NS(jump_url='https://discord.com/channels/100/200/300'))
- def permissions_for(self,m):return NS(view_channel=True,send_messages=self.bot if m.id==99 else self.viewer,embed_links=self.bot)
+ def permissions_for(self,m):return NS(view_channel=True,send_messages=self.bot if m.id==99 else self.viewer,embed_links=self.bot,attach_files=self.bot)
 
 def interaction(channel,name='General Manager'):
  return NS(guild_id=100,user=member(name),guild=NS(me=NS(id=99)),channel=channel,client=NS(user=None),response=NS(send_message=AsyncMock(),defer=AsyncMock()),followup=NS(send=AsyncMock()))
@@ -40,6 +40,9 @@ async def test_publishes_to_selected_channel_with_private_receipt(monkeypatch):
  source=Channel();target=Channel();i=interaction(source)
  await c.publish(i,'Title','!confirm',None,target,100,set())
  target.send.assert_awaited_once();source.send.assert_not_awaited()
+ assert target.send.call_args.kwargs['embeds'][0].image.url=='attachment://at-copyembed-banner.webp'
+ assert '!confirm' in target.send.call_args.kwargs['embeds'][1].description
+ assert target.send.call_args.kwargs['file'].filename=='at-copyembed-banner.webp'
  assert target.send.call_args.kwargs['allowed_mentions'].everyone is False
  assert target.send.call_args.kwargs['allowed_mentions'].users is False
  assert i.response.defer.call_args.kwargs['ephemeral'] is True
