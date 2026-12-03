@@ -1135,6 +1135,12 @@ bot = ATCommandBot(
     intents=intents,
 )
 
+import staff_copyembed
+staff_copyembed.register(bot, GUILD_ID, VERIFICATION_STAFF_ROLE_IDS | {
+    int(value.strip()) for value in os.getenv('COPYEMBED_STAFF_ROLE_IDS','').split(',') if value.strip().isdigit()
+})
+
+
 @bot.check
 async def restrict_commands_to_configured_guild(ctx):
     return ctx.guild is not None and ctx.guild.id == GUILD_ID
