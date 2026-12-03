@@ -1137,7 +1137,6 @@ bot = ATCommandBot(
 )
 
 import driver_number_roles
-driver_number_roles.register(bot, GUILD_ID)
 
 import staff_copyembed
 staff_copyembed.register(bot, GUILD_ID, VERIFICATION_STAFF_ROLE_IDS | {
@@ -10769,6 +10768,22 @@ async def confirm_verification(
             await ctx.reply(registration.next_steps(view), mention_author=False)
             return
         await audit_registration_account(ctx, "registration", "confirmed")
+        # Only this successful, explicit applicant confirmation can promote a
+        # joining member. Automatic link completion and $getnumber cannot.
+        try:
+            handoff_ok = await driver_number_roles.complete_onboarding_handoff(
+                ctx, db_pool, GUILD_ID, registration
+            )
+        except Exception as error:
+            print(f"ONBOARDING ROLE HANDOFF ERROR: {type(error).__name__}", flush=True)
+            handoff_ok = False
+        if not handoff_ok:
+            await ctx.reply(
+                "Your registration has been saved, but the driver role could not be updated. "
+                "Your private channel will stay open. Please contact management and retry !confirm.",
+                mention_author=False,
+            )
+            return
         await onboarding_flow.send(ctx.channel,onboarding_flow.completion())
         await asyncio.sleep(30)
         # Recheck after the grace period: cancellation/suspension or a different
