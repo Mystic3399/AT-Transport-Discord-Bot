@@ -4,7 +4,7 @@ Race and Real are different accounting buckets, but one physical delivery
 must not be credited in both. Missing source routes or unexplained historical
 balances are reasons to hold, not licence to add a second credit.
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_FLOOR
 
 from automatic_linked_mileage_v2 import trucksbook_comparison
@@ -23,6 +23,17 @@ def possible_same_journey(trucky, trucksbook):
     # Cargo may be translated between trackers. In the same time window,
     # route equality is enough to require human review rather than double credit.
     return first["origin"] == second["origin"] and first["destination"] == second["destination"]
+
+
+def processed_before_race(delivered_at, processed_at):
+    """A recorded completed job cannot overlap a delivery over two hours later.
+
+    Processing time is an upper bound, not an actual delivery timestamp.
+    Never use the reverse direction: a historical import can be processed late.
+    """
+    return (isinstance(delivered_at, datetime) and delivered_at.tzinfo is not None
+            and isinstance(processed_at, datetime) and processed_at.tzinfo is not None
+            and delivered_at > processed_at + timedelta(hours=2))
 
 
 async def race_overlap_hold(conn, candidate):
@@ -48,7 +59,7 @@ async def race_overlap_hold(conn, candidate):
     if not candidate.get("job_metadata"):
         return "race_route_evidence_pending"
     rows = await conn.fetch("""
-        SELECT p.job_id,p.accepted_distance,h.evidence
+        SELECT p.job_id,p.accepted_distance,p.processed_at,h.evidence
         FROM processed_jobs p
         LEFT JOIN pending_provider_job_history_v2 h
           ON h.provider='trucksbook' AND h.provider_job_id=p.job_id
@@ -71,6 +82,9 @@ async def race_overlap_hold(conn, candidate):
     observations = {}
     for row in rows:
         if row["evidence"] is None:
+            if processed_before_race(candidate["delivered_at"], row.get("processed_at")):
+                observations.setdefault(row["job_id"], []).append(None)
+                continue
             return "race_historical_route_coverage_pending"
         evidence = (json.loads(row["evidence"]) if isinstance(row["evidence"],str)
                     else row["evidence"])

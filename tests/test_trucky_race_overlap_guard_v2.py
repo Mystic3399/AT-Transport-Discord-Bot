@@ -46,6 +46,33 @@ class RaceOverlapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await race_overlap_hold(FakeConn(1,150,0,rows),candidate()),
                          "race_historical_route_coverage_pending")
 
+    async def test_older_processed_job_with_no_source_does_not_block_new_race(self):
+        rows=[dict(job_id="100",accepted_distance=150,evidence=None,
+                   processed_at=NOW-timedelta(hours=3))]
+        self.assertIsNone(await race_overlap_hold(FakeConn(1,150,0,rows),candidate()))
+
+    async def test_missing_source_near_future_and_naive_timestamps_stay_held(self):
+        for timestamp in (NOW-timedelta(hours=2), NOW-timedelta(minutes=10),
+                          NOW+timedelta(days=10), NOW.replace(tzinfo=None), None):
+            with self.subTest(timestamp=timestamp):
+                rows=[dict(job_id="100",accepted_distance=150,evidence=None,
+                           processed_at=timestamp)]
+                self.assertEqual(await race_overlap_hold(FakeConn(1,150,0,rows),candidate()),
+                                 "race_historical_route_coverage_pending")
+
+    async def test_old_unverifiable_job_does_not_bypass_another_matching_job(self):
+        rows=[dict(job_id="99",accepted_distance=150,evidence=None,
+                   processed_at=NOW-timedelta(days=1)), trucksbook_row()]
+        self.assertEqual(await race_overlap_hold(FakeConn(2,300,0,rows),candidate()),
+                         "race_potential_duplicate")
+
+    async def test_old_unverifiable_job_does_not_bypass_another_unknown_job(self):
+        rows=[dict(job_id="99",accepted_distance=150,evidence=None,
+                   processed_at=NOW-timedelta(days=1)),
+              dict(job_id="100",accepted_distance=150,evidence=None)]
+        self.assertEqual(await race_overlap_hold(FakeConn(2,300,0,rows),candidate()),
+                         "race_historical_route_coverage_pending")
+
     async def test_exact_same_route_and_delivery_time_remains_held_even_with_different_category(self):
         self.assertEqual(await race_overlap_hold(
             FakeConn(1,150,0,[trucksbook_row()]),candidate()),
