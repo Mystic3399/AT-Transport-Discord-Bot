@@ -73,6 +73,24 @@ class RaceOverlapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await race_overlap_hold(FakeConn(2,300,0,rows),candidate()),
                          "race_historical_route_coverage_pending")
 
+    async def test_exact_verified_event_timestamp_recovers_missing_webhook(self):
+        row=dict(job_id="100",accepted_distance=150,evidence=None,
+                 processed_at=NOW+timedelta(days=1),
+                 verified_event_at=NOW-timedelta(hours=4))
+        self.assertIsNone(await race_overlap_hold(FakeConn(1,150,0,[row]),candidate()))
+        row["verified_event_at"]=NOW-timedelta(minutes=30)
+        self.assertEqual(await race_overlap_hold(FakeConn(1,150,0,[row]),candidate()),
+                         "race_historical_route_coverage_pending")
+
+    async def test_incomplete_source_uses_independent_processing_time_only_without_source_time(self):
+        row=dict(job_id="100",accepted_distance=150,
+                 evidence=dict(stats_type="Real",distance=150,unit="mi"),
+                 processed_at=NOW-timedelta(days=1))
+        self.assertIsNone(await race_overlap_hold(FakeConn(1,150,0,[row]),candidate()))
+        row["evidence"]["source_message_at"]=NOW.isoformat()
+        self.assertEqual(await race_overlap_hold(FakeConn(1,150,0,[row]),candidate()),
+                         "race_historical_route_coverage_pending")
+
     async def test_exact_same_route_and_delivery_time_remains_held_even_with_different_category(self):
         self.assertEqual(await race_overlap_hold(
             FakeConn(1,150,0,[trucksbook_row()]),candidate()),

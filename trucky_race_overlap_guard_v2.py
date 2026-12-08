@@ -4,7 +4,8 @@ Race and Real are different accounting buckets, but one physical delivery
 must not be credited in both. Missing source routes or unexplained historical
 balances are reasons to hold, not licence to add a second credit.
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import json
 from decimal import Decimal, ROUND_FLOOR
 
 from automatic_linked_mileage_v2 import trucksbook_comparison
@@ -36,6 +37,27 @@ def processed_before_race(delivered_at, processed_at):
             and delivered_at > processed_at + timedelta(hours=2))
 
 
+def normalized_event_independent(row, delivered_at):
+    """Use an exact, verified-account provider event only as timing evidence."""
+    at = row.get("verified_event_at")
+    if not isinstance(at, datetime) or at.tzinfo is None or at > datetime.now(timezone.utc):
+        return False
+    from automatic_mileage_source_recovery_v2 import temporally_independent
+    return temporally_independent(delivered_at, at)
+
+
+def log_race_evidence_gap(candidate, row, reason):
+    """Log only job references and timestamps, never account/driver identities."""
+    print("TRUCKY RACE EVIDENCE GAP " + json.dumps({
+        "trucky_job": candidate.get("provider_job_id"),
+        "race_delivered_at": candidate.get("delivered_at"),
+        "trucksbook_job": row.get("job_id"),
+        "tb_processed_at": row.get("processed_at"),
+        "verified_event_at": row.get("verified_event_at"),
+        "reason": reason,
+    }, default=str, sort_keys=True), flush=True)
+
+
 async def race_overlap_hold(conn, candidate):
     """Return a hold reason, or None when all existing TB history is comparable."""
     user = candidate["discord_user_id"]
@@ -59,7 +81,8 @@ async def race_overlap_hold(conn, candidate):
     if not candidate.get("job_metadata"):
         return "race_route_evidence_pending"
     rows = await conn.fetch("""
-        SELECT p.job_id,p.accepted_distance,p.processed_at,h.evidence
+        SELECT p.job_id,p.accepted_distance,p.processed_at,h.evidence,
+               e.delivered_at AS verified_event_at
         FROM processed_jobs p
         LEFT JOIN pending_provider_job_history_v2 h
           ON h.provider='trucksbook' AND h.provider_job_id=p.job_id
@@ -72,26 +95,34 @@ async def race_overlap_hold(conn, candidate):
              WHERE l.discord_user_id=p.discord_user_id AND l.provider='trucksbook'
                AND l.provider_account_id=h.provider_account_id AND l.verified_at IS NOT NULL)
          )
+        LEFT JOIN unified_provider_job_events e
+          ON e.provider='trucksbook' AND e.provider_job_id=p.job_id
+         AND e.discord_user_id=p.discord_user_id
+         AND e.real_miles=p.accepted_distance AND e.race_miles=0
+         AND EXISTS(SELECT 1 FROM unified_provider_links l
+             WHERE l.discord_user_id=p.discord_user_id AND l.provider='trucksbook'
+               AND l.provider_account_id=e.provider_account_id AND l.verified_at IS NOT NULL)
         WHERE p.discord_user_id=$1 AND LOWER(p.statistics) LIKE 'real%'
           AND p.accepted_distance>0
         ORDER BY p.job_id
     """, user)
     from automatic_mileage_source_recovery_v2 import (
         valid_temporal_trucksbook_observation,temporally_independent)
-    import json
     observations = {}
     for row in rows:
         if row["evidence"] is None:
-            if processed_before_race(candidate["delivered_at"], row.get("processed_at")):
+            if (processed_before_race(candidate["delivered_at"], row.get("processed_at"))
+                    or normalized_event_independent(row, candidate["delivered_at"])):
                 observations.setdefault(row["job_id"], []).append(None)
                 continue
+            log_race_evidence_gap(candidate, row, "no_verified_source_or_independent_timestamp")
             return "race_historical_route_coverage_pending"
         evidence = (json.loads(row["evidence"]) if isinstance(row["evidence"],str)
                     else row["evidence"])
         try:
             comparison=trucksbook_comparison(row["job_id"],user,evidence,
                                              row["accepted_distance"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, ArithmeticError):
             # Time-only evidence is useful solely to rule out a duplicate
             # across a generous 2-hour uncertainty window. Without that
             # proof, the Race credit remains held.
@@ -99,7 +130,14 @@ async def race_overlap_hold(conn, candidate):
                 evidence,row["accepted_distance"])
             if (observed_at is None or not temporally_independent(
                     candidate["delivered_at"],observed_at)):
-                return "race_historical_route_coverage_pending"
+                # Do not override a known nearby source timestamp. A missing
+                # source timestamp can be covered by an independently stored
+                # exact verified provider event or the one-sided processing bound.
+                raw_time = evidence.get("source_message_at") if isinstance(evidence, dict) else None
+                if raw_time or not (processed_before_race(candidate["delivered_at"], row.get("processed_at"))
+                                    or normalized_event_independent(row, candidate["delivered_at"])):
+                    log_race_evidence_gap(candidate, row, "incomplete_or_nearby_verified_source")
+                    return "race_historical_route_coverage_pending"
             observations.setdefault(row["job_id"], []).append(None)
             continue
         observations.setdefault(row["job_id"], []).append(comparison)
