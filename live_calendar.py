@@ -19,53 +19,77 @@ def date(value):
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 def render(rows, now):
-    image = Image.new("RGB", (1500, 1000), "#071326")
-    draw = ImageDraw.Draw(image)
+    from pathlib import Path
+    from PIL import ImageOps
+    root=Path(__file__).resolve().parent/"assets"
+    W,H=1440,1600
+    image=Image.new("RGB",(W,H),"#050e1e")
+    def art(path,box,contain=False):
+        try:
+            a=Image.open(root/path).convert("RGBA")
+            size=(box[2],box[3])
+            a=ImageOps.contain(a,size) if contain else ImageOps.fit(a,size)
+            image.paste(a,(box[0]+(size[0]-a.width)//2,box[1]+(size[1]-a.height)//2),a)
+        except OSError: pass
+    art("tachograph/career-theme/aurora-cover.webp",(0,0,W,390))
+    art("tachograph/landscapes/scania-s-r-next-gen.webp",(0,0,475,350))
+    art("tachograph/design-details/wolf-seal.webp",(1050,15,370,320),True)
+    art("tachograph/company-logo.webp",(465,0,510,235),True)
+    draw=ImageDraw.Draw(image)
     def font(n):
-        try: return ImageFont.truetype("DejaVuSans-Bold.ttf", n)
-        except OSError: return ImageFont.load_default(size=n)
-    def label(x,y,s,n=25,c="#e8f4ff",limit=1400):
+        return ImageFont.truetype(str(root/"profile/fonts/LiberationSans-Bold.ttf"),n)
+    def text(x,y,s,n=32,c="#edf6ff",maxw=1300):
         f=font(n)
-        s=str(s)
-        while len(s)>1 and draw.textlength(s,font=f)>limit: s=s[:-1]
-        draw.text((x,y),s,font=f,fill=c)
+        while n>19 and draw.textlength(str(s),font=f)>maxw:
+            n-=1; f=font(n)
+        draw.text((x,y),str(s),font=f,fill=c)
+    def center(x,y,s,n=32,c="#edf6ff"):
+        f=font(n);draw.text((x-draw.textlength(s,font=f)/2,y),s,font=f,fill=c)
     def panel(x,y,w,h):
-        draw.rounded_rectangle((x,y,x+w,y+h),radius=15,fill="#0b2039",outline="#26baff",width=3)
-    for y in range(200):
-        draw.line((0,y,1500,y),fill=(5,18+y//5,40+y//3))
-    label(35,25,"A&T TRANSPORT LTD",62)
-    label(38,100,"DRIVEN BEYOND HORIZONS  /  LIVE CALENDAR",30,"#47dfff")
+        draw.rounded_rectangle((x,y,x+w,y+h),radius=20,fill="#0a1c31",outline="#477a9e",width=3)
+        draw.line((x+22,y+2,x+w-22,y+2),fill="#70e5ff",width=4)
+    draw.rectangle((0,350,W,405),fill="#0a1b30")
+    center(720,355,"NORTHERN LEGENDS  /  LIVE CONVOY CALENDAR",38,"#bceeff")
     local=now.astimezone(UK)
-    panel(25,185,900,425); panel(945,185,530,425)
-    label(45,200,local.strftime("%B %Y").upper(),34)
-    for i,day in enumerate(["MON","TUE","WED","THU","FRI","SAT","SUN"]):
-        label(50+i*124,255,day,20,"#75d8ff")
+    panel(24,425,1392,280)
+    text(52,440,"NEXT DEPARTURE",30,"#68dfff")
+    if rows:
+        r=rows[0]; depart=date(r["depart_at"])
+        days,rem=divmod(max(0,int((depart-now).total_seconds())),86400); hours,rem=divmod(rem,3600)
+        text(52,485,r["title"],42,maxw=1310)
+        text(52,542,r["origin"]+"  →  "+r["destination"],34,"#bceeff",1310)
+        text(52,594,depart.astimezone(UK).strftime("%a %d %b  •  %H:%M UK"),30)
+        for i,(value,unit) in enumerate(zip([days,hours,rem//60],["DAYS","HOURS","MINS"])):
+            x=820+i*188
+            draw.rounded_rectangle((x,580,x+165,684),radius=12,fill="#06101f",outline="#42c9ff",width=3)
+            center(x+82,581,f"{value:02d}",60,"#9ceaff");center(x+82,650,unit,23)
+    else: text(52,500,"No upcoming convoys",40)
+    panel(24,725,1392,425)
+    text(52,738,local.strftime("%B %Y").upper(),39)
+    text(1000,748,"●  EVENT DAY",27,"#72ddff")
     dates={date(r["depart_at"]).astimezone(UK).date() for r in rows}
-    for w,week in enumerate(calendar.monthcalendar(local.year,local.month)):
+    for i,day in enumerate(["MON","TUE","WED","THU","FRI","SAT","SUN"]):
+        center(122+i*199,795,day,27,"#9cc8e6")
+    for w,week in enumerate(calendar.Calendar(0).monthdayscalendar(local.year,local.month)):
         for i,d in enumerate(week):
             if not d: continue
-            x,y=50+i*124,295+w*49
+            x,y=44+i*199,837+w*49
             active=local.date().replace(day=d) in dates
-            if active: draw.rounded_rectangle((x-5,y-3,x+100,y+40),radius=8,fill="#075b87")
-            label(x,y,str(d)+(" •" if active else ""),25)
-    label(965,200,"NEXT EVENT",34,"#47dfff")
-    if rows:
-        r=rows[0]; depart=date(r["depart_at"]); seconds=max(0,int((depart-now).total_seconds()))
-        days,rem=divmod(seconds,86400); hours,rem=divmod(rem,3600); mins=rem//60
-        label(965,260,r["title"],27,limit=485)
-        label(965,305,r["origin"]+" → "+r["destination"],23,limit=485)
-        label(965,350,depart.astimezone(UK).strftime("%d %b %Y • %H:%M UK"),23)
-        label(965,415,f"{days:02d} : {hours:02d} : {mins:02d}",58,"#47dfff",485)
-        label(970,490,"DAYS       HOURS      MINUTES",20)
-        label(965,550,"Countdown to departure",22)
-    else: label(965,270,"No upcoming convoys",26)
-    panel(25,630,1450,345); label(45,645,"UPCOMING EVENTS",30,"#47dfff")
-    for i,r in enumerate(rows[:5]):
-        y=695+i*53
-        label(45,y,date(r["depart_at"]).astimezone(UK).strftime("%d %b • %H:%M"),22,"#47dfff")
-        label(290,y,r["title"],22,limit=620)
-        label(930,y,r["origin"]+" → "+r["destination"],21,limit=510)
-    out=io.BytesIO(); image.save(out,"PNG"); out.seek(0); return out
+            today=d==local.day
+            draw.rounded_rectangle((x,y,x+157,y+44),radius=8,fill="#12658c" if active else "#102a43",outline="#ffffff" if today else "#31536d",width=2)
+            center(x+78,y+3,str(d)+(" •" if active else ""),33)
+    text(35,1164,"UPCOMING EVENTS",36,"#7de4ff")
+    for i,r in enumerate(rows[:4]):
+        y=1212+i*83
+        panel(24,y,1392,76)
+        dt=date(r["depart_at"]).astimezone(UK)
+        text(42,y+7,dt.strftime("%d %b"),29,"#7de4ff")
+        text(42,y+40,dt.strftime("%H:%M"),23)
+        title=r["title"].replace("We Have Been Invited To - ","").replace("We Have Been Invited To – ","")
+        text(230,y+5,title,33,maxw=1150)
+        text(230,y+43,r["origin"]+"  →  "+r["destination"],26,"#a9cce4",1150)
+    center(720,1550,"DRIVEN BEYOND HORIZONS  •  A&T TRANSPORT LTD",28,"#a7c9e5")
+    out=io.BytesIO();image.save(out,"PNG");out.seek(0);return out
 
 def install(bot):
     @tasks.loop(minutes=1)
