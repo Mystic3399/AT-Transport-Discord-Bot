@@ -20,76 +20,70 @@ def date(value):
 
 def render(rows, now):
     from pathlib import Path
-    from PIL import ImageOps, ImageFilter
+    from PIL import ImageOps
     root=Path(__file__).resolve().parent/"assets"
-    W,H=1600,900
+    visible=rows[:6]
+    W,H=1600,390+len(visible)*220+90
     image=Image.new("RGB",(W,H),"#050e1e")
     def art(path,box,contain=False):
         try:
-            a=Image.open(root/path).convert("RGBA")
+            a=Image.open(path).convert("RGBA")
             size=(box[2],box[3])
             a=ImageOps.contain(a,size) if contain else ImageOps.fit(a,size)
             image.paste(a,(box[0]+(size[0]-a.width)//2,box[1]+(size[1]-a.height)//2),a)
-        except OSError: pass
-    art("tachograph/career-theme/aurora-cover.webp",(0,0,W,H))
-    image=Image.blend(image,Image.new("RGB",(W,H),"#030a16"),.65)
-    art("tachograph/landscapes/scania-s-r-next-gen.webp",(0,0,540,250))
-    art("tachograph/company-logo.webp",(535,0,530,225),True)
-    art("tachograph/design-details/wolf-seal.webp",(1200,0,390,230),True)
+        except (OSError,ValueError): pass
+    art(root/"tachograph/career-theme/aurora-cover.webp",(0,0,W,H))
+    image=Image.blend(image,Image.new("RGB",(W,H),"#030a16"),.76)
+    art(root/"tachograph/design-details/wolf-seal.webp",(15,0,390,235),True)
+    art(root/"tachograph/company-logo.webp",(440,0,680,235),True)
+    art(root/"tachograph/landscapes/scania-s-r-next-gen.webp",(1130,0,470,235))
     draw=ImageDraw.Draw(image)
     def font(n):
         return ImageFont.truetype(str(root/"profile/fonts/LiberationSans-Bold.ttf"),n)
-    def text(x,y,s,n=32,c="#edf6ff",maxw=1500):
-        s=str(s);f=font(n)
-        while n>24 and draw.textlength(s,font=f)>maxw:
-            n-=1;f=font(n)
-        if draw.textlength(s,font=f)>maxw:
-            while len(s)>1 and draw.textlength(s+"…",font=f)>maxw:s=s[:-1]
-            s+="…"
-        draw.text((x,y),s,font=f,fill=c)
-    def center(x,y,s,n=32,c="#edf6ff"):
-        f=font(n);draw.text((x-draw.textlength(s,font=f)/2,y),s,font=f,fill=c)
+    def text(x,y,s,n=32,c="#edf6ff"):
+        draw.text((x,y),str(s),font=font(n),fill=c)
+    def wrap(s,width,n):
+        lines=[];line=""
+        for word in str(s).split():
+            test=(line+" "+word).strip()
+            if line and draw.textlength(test,font=font(n))>width:lines.append(line);line=word
+            else:line=test
+        if line:lines.append(line)
+        return lines
     def panel(x,y,w,h):
-        draw.rounded_rectangle((x,y,x+w,y+h),radius=16,fill="#081525",outline="#9eb9cc",width=3)
-        draw.rounded_rectangle((x+5,y+5,x+w-5,y+h-5),radius=12,outline="#17628a",width=2)
-        draw.line((x+22,y+2,x+w-22,y+2),fill="#80e6ff",width=4)
-    local=now.astimezone(UK)
-    panel(22,250,910,575);panel(950,250,628,575)
-    text(48,270,local.strftime("%B %Y").upper(),52)
-    text(665,285,"● CONVOY",27,"#65ddff")
-    dates={date(r["depart_at"]).astimezone(UK).date() for r in rows}
-    for i,day in enumerate(["MON","TUE","WED","THU","FRI","SAT","SUN"]):
-        center(105+i*124,350,day,28,"#b0d6ee")
-    for w,week in enumerate(calendar.Calendar(0).monthdayscalendar(local.year,local.month)):
-        for i,d in enumerate(week):
-            if not d:continue
-            x,y=48+i*124,395+w*66
-            active=local.date().replace(day=d) in dates
-            draw.rounded_rectangle((x,y,x+110,y+57),radius=9,fill="#126b98" if active else "#14283e",outline="#b8f0ff" if active or d==local.day else "#36516b",width=3)
-            center(x+55,y+7,str(d),39)
-    text(48,792,"UK TIME  •  UPDATED "+local.strftime("%H:%M"),23,"#9dc7df")
-    text(975,270,"NEXT DEPARTURE",34,"#79dfff")
+        p=[(x+16,y),(x+w-16,y),(x+w,y+16),(x+w,y+h-16),(x+w-16,y+h),(x+16,y+h),(x,y+h-16),(x,y+16)]
+        draw.polygon(p,fill="#081525");draw.line(p+[p[0]],fill="#69dfff",width=4)
+    panel(20,240,1560,130)
+    text(45,250,"LIVE CALENDAR",52,"#d8efff")
+    text(48,313,"UPCOMING CONVOYS  /  UK TIME",30,"#70dfff")
     if rows:
-        r=rows[0];depart=date(r["depart_at"])
-        days,rem=divmod(max(0,int((depart-now).total_seconds())),86400);hours,rem=divmod(rem,3600)
-        text(975,315,r["origin"]+" → "+r["destination"],38,maxw=575)
-        text(975,365,depart.astimezone(UK).strftime("%a %d %b • %H:%M UK"),29)
-        for i,(value,unit) in enumerate(zip([days,hours,rem//60],["DAYS","HOURS","MINS"])):
-            x=975+i*192
-            draw.rounded_rectangle((x,410,x+176,510),radius=12,fill="#06101f",outline="#53d8ff",width=3)
-            center(x+88,414,f"{value:02d}",58,"#a7efff");center(x+88,477,unit,23)
-    else:text(975,330,"No upcoming convoys",32)
-    text(975,530,"UPCOMING CONVOYS",31,"#79dfff")
-    for i,r in enumerate(rows[:3]):
-        y=575+i*77
-        draw.rounded_rectangle((970,y,1558,y+68),radius=8,fill="#122b43",outline="#3e789c",width=2)
+        seconds=max(0,int((date(rows[0]["depart_at"])-now).total_seconds()))
+        days,rem=divmod(seconds,86400);hours,rem=divmod(rem,3600)
+        text(880,251,"NEXT DEPARTURE",29,"#70dfff")
+        text(880,289,f"{days:02d} DAYS  :  {hours:02d} HRS  :  {rem//60:02d} MINS",42)
+    for i,r in enumerate(visible):
+        y=390+i*220
+        panel(20,y,1560,205)
         dt=date(r["depart_at"]).astimezone(UK)
-        text(985,y+5,dt.strftime("%d %b"),28,"#7de4ff")
-        text(985,y+36,dt.strftime("%H:%M"),24)
-        text(1120,y+4,r["origin"]+" → "+r["destination"],30,maxw=420)
-        title=r["title"].replace("We Have Been Invited To - ","").replace("We Have Been Invited To – ","")
-        text(1120,y+36,title,24,"#c1d8e9",420)
-    center(800,850,"DRIVEN BEYOND HORIZONS",32,"#c5eaff")
+        text(45,y+15,dt.strftime("%a").upper(),34,"#70dfff")
+        text(45,y+52,dt.strftime("%d"),76)
+        text(45,y+140,dt.strftime("%b").upper(),35)
+        draw.line((170,y+15,170,y+190),fill="#286c95",width=3)
+        banner=r.get("_banner")
+        if banner:art(io.BytesIO(banner),(1120,y+10,440,185),True)
+        else:art(root/"tachograph/company-logo.webp",(1190,y+15,300,175),True)
+        title=r["title"]
+        lines=wrap(title,905,35)
+        for j,line in enumerate(lines[:2]):text(195,y+12+j*39,line,35)
+        text(195,y+94,r["origin"]+" → "+r["destination"],34,"#83e5ff")
+        meet=r.get("meet_at")
+        try:meet_label=date(meet).astimezone(UK).strftime("%H:%M") if meet else "TBC"
+        except (ValueError,TypeError):meet_label="TBC"
+        text(195,y+140,"MEET "+meet_label+"  |  DEPART "+dt.strftime("%H:%M"),29)
+        text(195,y+174,str(r.get("server") or r.get("game") or ""),23,"#b4cde0")
+    if not visible:text(45,380,"No upcoming convoys",34)
+    text(45,H-65,"DRIVEN BEYOND HORIZONS",37,"#9ceaff")
+    text(1100,H-60,"VIEW ALL EVENTS BELOW",27)
     out=io.BytesIO();image.save(out,"PNG");out.seek(0);return out
 
 def install(bot):
@@ -107,6 +101,17 @@ def install(bot):
             next_event=data.get("nextConvoy")
             if next_event and date(next_event["depart_at"])>=now and not any(r["id"]==next_event["id"] for r in rows):
                 rows.insert(0,next_event)
+            async def load_banner(session,r):
+                if not r.get("has_image"): return
+                try:
+                    async with session.get(URL+"/api/convoys/image",params={"id":str(r["id"]),"v":str(r.get("image_uploaded_at") or "")}) as response:
+                        response.raise_for_status()
+                        data=await response.content.read(8*1024*1024+1)
+                        if len(data)<=8*1024*1024:r["_banner"]=data
+                except Exception as exc:
+                    print("LIVE CALENDAR BANNER ERROR:",str(exc)[:150])
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                await asyncio.gather(*(load_banner(session,r) for r in rows[:6]))
             png=await asyncio.to_thread(render,rows,now)
             file=discord.File(png,filename="live-calendar.png")
             embed=discord.Embed(title=MARKER,color=0x26baff)
