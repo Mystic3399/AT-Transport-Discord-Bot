@@ -7106,4 +7106,6 @@ else:
         raise RuntimeError(
             "DISCORD_TOKEN has not been configured."
         )
+    from live_calendar import install as install_live_calendar
+    install_live_calendar(bot)
     bot.run(TOKEN)
