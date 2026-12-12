@@ -22,8 +22,8 @@ def render(rows, now):
     from pathlib import Path
     from PIL import ImageOps
     root=Path(__file__).resolve().parent/"assets"
-    visible=rows[:6]
-    W,H=1600,390+len(visible)*220+90
+    visible=rows[:3]
+    W,H=1600,390+max(2,len(visible))*220+90
     image=Image.new("RGB",(W,H),"#050e1e")
     def art(path,box,contain=False):
         try:
@@ -31,7 +31,7 @@ def render(rows, now):
             size=(box[2],box[3])
             a=ImageOps.contain(a,size) if contain else ImageOps.fit(a,size)
             image.paste(a,(box[0]+(size[0]-a.width)//2,box[1]+(size[1]-a.height)//2),a)
-        except (OSError,ValueError): pass
+        except (OSError,ValueError) as exc: print("LIVE CALENDAR ART ERROR:",str(exc)[:160])
     art(root/"tachograph/career-theme/aurora-cover.webp",(0,0,W,H))
     image=Image.blend(image,Image.new("RGB",(W,H),"#030a16"),.76)
     art(root/"tachograph/design-details/wolf-seal.webp",(15,0,390,235),True)
@@ -71,7 +71,9 @@ def render(rows, now):
         draw.line((170,y+15,170,y+190),fill="#286c95",width=3)
         banner=r.get("_banner")
         if banner:art(io.BytesIO(banner),(1120,y+10,440,185),True)
-        else:art(root/"tachograph/company-logo.webp",(1190,y+15,300,175),True)
+        else:
+            draw.rounded_rectangle((1120,y+10,1560,y+195),radius=12,fill="#142b45",outline="#52caff",width=2)
+            text(1150,y+70,"NO EVENT BANNER",30,"#b4cde0")
         title=r["title"]
         lines=wrap(title,905,35)
         for j,line in enumerate(lines[:2]):text(195,y+12+j*39,line,35)
@@ -102,12 +104,15 @@ def install(bot):
             if next_event and date(next_event["depart_at"])>=now and not any(r["id"]==next_event["id"] for r in rows):
                 rows.insert(0,next_event)
             async def load_banner(session,r):
-                if not r.get("has_image"): return
+                if not r.get("id"): return
                 try:
                     async with session.get(URL+"/api/convoys/image",params={"id":str(r["id"]),"v":str(r.get("image_uploaded_at") or "")}) as response:
                         response.raise_for_status()
-                        data=await response.content.read(8*1024*1024+1)
-                        if len(data)<=8*1024*1024:r["_banner"]=data
+                        data=await response.read()
+                        if len(data)<=8*1024*1024:
+                            with Image.open(io.BytesIO(data)) as check: check.verify()
+                            r["_banner"]=data
+                            print("LIVE CALENDAR BANNER OK:",r["id"],len(data))
                 except Exception as exc:
                     print("LIVE CALENDAR BANNER ERROR:",str(exc)[:150])
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
@@ -123,8 +128,9 @@ def install(bot):
             async for msg in channel.history(limit=100):
                 if msg.author.id==bot.user.id and (msg.content.startswith(MARKER) or any(e.title==MARKER for e in msg.embeds)):
                     existing=msg; break
-            if existing: await existing.edit(content=MARKER+"\u005cn"+embed.description,embeds=[],attachments=[file],view=view)
-            else: await channel.send(content=MARKER+"\u005cn"+embed.description,file=file,view=view)
+            if existing: await existing.edit(content=MARKER+chr(10)+embed.description,embeds=[],attachments=[file],view=view)
+            else: await channel.send(content=MARKER+chr(10)+embed.description,file=file,view=view)
+            print("LIVE CALENDAR UPDATED:",len(rows),"events",sum(bool(r.get("_banner")) for r in rows[:3]),"visible banners")
         except Exception as exc:
             print("LIVE CALENDAR ERROR:",type(exc).__name__,str(exc)[:200])
     @bot.listen("on_ready")
