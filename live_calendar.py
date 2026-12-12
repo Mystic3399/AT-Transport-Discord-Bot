@@ -20,10 +20,10 @@ def date(value):
 
 def render(rows, now):
     from pathlib import Path
-    from PIL import ImageOps
+    from PIL import ImageOps, ImageFilter
     root=Path(__file__).resolve().parent/"assets"
     visible=rows[:3]
-    W,H=1600,390+max(2,len(visible))*220+90
+    W,H=1600,320+max(2,len(visible))*275+80
     image=Image.new("RGB",(W,H),"#050e1e")
     def art(path,box,contain=False):
         try:
@@ -34,9 +34,9 @@ def render(rows, now):
         except (OSError,ValueError) as exc: print("LIVE CALENDAR ART ERROR:",str(exc)[:160])
     art(root/"tachograph/career-theme/aurora-cover.webp",(0,0,W,H))
     image=Image.blend(image,Image.new("RGB",(W,H),"#030a16"),.76)
-    art(root/"tachograph/design-details/wolf-seal.webp",(15,0,390,235),True)
+    art(root/"tachograph/design-details/wolf-seal.webp",(0,0,420,235))
     art(root/"tachograph/company-logo.webp",(440,0,680,235),True)
-    art(root/"tachograph/landscapes/scania-s-r-next-gen.webp",(1130,0,470,235))
+    art(root/"tachograph/landscapes/scania-s-r-next-gen.webp",(1080,0,520,235))
     draw=ImageDraw.Draw(image)
     def font(n):
         return ImageFont.truetype(str(root/"profile/fonts/LiberationSans-Bold.ttf"),n)
@@ -52,37 +52,47 @@ def render(rows, now):
         return lines
     def panel(x,y,w,h):
         p=[(x+16,y),(x+w-16,y),(x+w,y+16),(x+w,y+h-16),(x+w-16,y+h),(x+16,y+h),(x,y+h-16),(x,y+16)]
-        draw.polygon(p,fill="#081525");draw.line(p+[p[0]],fill="#69dfff",width=4)
-    panel(20,240,1560,130)
-    text(45,250,"LIVE CALENDAR",52,"#d8efff")
-    text(48,313,"UPCOMING CONVOYS  /  UK TIME",30,"#70dfff")
+        draw.polygon(p,fill="#081525");draw.line(p+[p[0]],fill="#064c89",width=12);draw.line(p+[p[0]],fill="#168ee6",width=7);draw.line(p+[p[0]],fill="#b4f1ff",width=3)
+    panel(20,235,1560,75)
+    text(45,245,"LIVE CALENDAR",52,"#d8efff")
+    
     if rows:
         seconds=max(0,int((date(rows[0]["depart_at"])-now).total_seconds()))
         days,rem=divmod(seconds,86400);hours,rem=divmod(rem,3600)
-        text(880,251,"NEXT DEPARTURE",29,"#70dfff")
-        text(880,289,f"{days:02d} DAYS  :  {hours:02d} HRS  :  {rem//60:02d} MINS",42)
+        text(760,245,"NEXT DEPARTURE",24,"#70dfff")
+        text(760,272,f"{days:02d} DAYS  :  {hours:02d} HRS  :  {rem//60:02d} MINS",32)
     for i,r in enumerate(visible):
-        y=390+i*220
-        panel(20,y,1560,205)
+        y=320+i*275
+        panel(20,y,1560,260)
         dt=date(r["depart_at"]).astimezone(UK)
         text(45,y+15,dt.strftime("%a").upper(),34,"#70dfff")
         text(45,y+52,dt.strftime("%d"),76)
         text(45,y+140,dt.strftime("%b").upper(),35)
-        draw.line((170,y+15,170,y+190),fill="#286c95",width=3)
+        draw.line((170,y+15,170,y+245),fill="#286c95",width=3)
         banner=r.get("_banner")
-        if banner:art(io.BytesIO(banner),(1120,y+10,440,185),True)
+        if banner:
+            try:
+                a=Image.open(io.BytesIO(banner)).convert("RGB")
+                backdrop=ImageOps.fit(a,(650,240)).filter(ImageFilter.GaussianBlur(12))
+                backdrop=Image.blend(backdrop,Image.new("RGB",backdrop.size,"#081525"),.35)
+                foreground=ImageOps.contain(a,(570,240))
+                backdrop.paste(foreground,((650-foreground.width)//2,(240-foreground.height)//2))
+                mask=Image.new("L",(650,240),255)
+                md=ImageDraw.Draw(mask)
+                for x in range(100):md.line((x,0,x,239),fill=int(x*255/100))
+                image.paste(backdrop,(920,y+10),mask)
+            except (OSError,ValueError) as exc: print("LIVE CALENDAR ART ERROR:",str(exc)[:160])
         else:
-            draw.rounded_rectangle((1120,y+10,1560,y+195),radius=12,fill="#142b45",outline="#52caff",width=2)
-            text(1150,y+70,"NO EVENT BANNER",30,"#b4cde0")
-        title=r["title"]
-        lines=wrap(title,905,35)
-        for j,line in enumerate(lines[:2]):text(195,y+12+j*39,line,35)
-        text(195,y+94,r["origin"]+" → "+r["destination"],34,"#83e5ff")
+            art(root/"tachograph/company-logo.webp",(1050,y+15,450,220),True)
+        title=r["title"].replace("##","").replace("**","").strip()
+        lines=wrap(title,720,38)
+        for j,line in enumerate(lines[:2]):text(195,y+15+j*43,line,38)
+        text(195,y+110,r["origin"]+" → "+r["destination"],36,"#83e5ff")
         meet=r.get("meet_at")
         try:meet_label=date(meet).astimezone(UK).strftime("%H:%M") if meet else "TBC"
         except (ValueError,TypeError):meet_label="TBC"
-        text(195,y+140,"MEET "+meet_label+"  |  DEPART "+dt.strftime("%H:%M"),29)
-        text(195,y+174,str(r.get("server") or r.get("game") or ""),23,"#b4cde0")
+        text(195,y+165,"MEET "+meet_label+"  |  DEPART "+dt.strftime("%H:%M"),29)
+        text(195,y+207,str(r.get("server") or r.get("game") or ""),23,"#b4cde0")
     if not visible:text(45,380,"No upcoming convoys",34)
     text(45,H-65,"DRIVEN BEYOND HORIZONS",37,"#9ceaff")
     text(1100,H-60,"VIEW ALL EVENTS BELOW",27)
