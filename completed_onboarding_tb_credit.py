@@ -141,4 +141,35 @@ async def recovery_report(conn, account):
         WHERE provider='trucksbook' AND provider_account_id=$1 AND state<>'credited'
         GROUP BY reason_code
     """,account)]
+    # Exact account only: retain source distance versions rather than guessing a sum.
+    result["uncredited_real_jobs"] = [dict(x) for x in await conn.fetch("""
+        SELECT h.provider_job_id AS job_id,
+               ARRAY_AGG(DISTINCT h.evidence->>'distance') AS source_distances,
+               ARRAY_AGG(DISTINCT h.evidence->>'unit') AS units,
+               ARRAY_AGG(DISTINCT h.evidence->>'source_message_at') AS source_dates,
+               MAX(q.reason_code) AS hold_reason
+        FROM pending_provider_job_history_v2 h
+        LEFT JOIN automatic_mileage_holding_v2 q
+          ON q.provider=h.provider AND q.provider_job_id=h.provider_job_id
+        WHERE h.provider='trucksbook' AND h.provider_account_id=$1
+          AND h.source_kind='verified_webhook_source'
+          AND LOWER(COALESCE(h.evidence->>'stats_type','')) LIKE 'real%'
+          AND NOT EXISTS(SELECT 1 FROM processed_jobs j WHERE j.job_id=h.provider_job_id)
+        GROUP BY h.provider_job_id
+        ORDER BY h.provider_job_id
+        LIMIT 100
+    """,account)]
+    result["confirmation_details"] = dict(await conn.fetchrow("""
+        SELECT v.completed_at IS NOT NULL AS completed_timestamp_present,
+               v.trucksbook_user_id IS NOT NULL AS legacy_account_present,
+               (v.trucksbook_user_id IS NULL OR v.trucksbook_user_id::text=l.provider_account_id) AS legacy_account_matches,
+               c.status AS claim_status, c.submitted_at, v.completed_at,
+               s.verified_at AS steam_verified_at
+        FROM unified_provider_links l
+        LEFT JOIN driver_verifications v USING(discord_user_id)
+        LEFT JOIN unified_steam_links s USING(discord_user_id)
+        LEFT JOIN unified_provider_claims c ON c.discord_user_id=l.discord_user_id
+          AND c.provider=l.provider AND c.provider_account_id=l.provider_account_id
+        WHERE l.provider='trucksbook' AND l.provider_account_id=$1
+    """,account) or {})
     return result
