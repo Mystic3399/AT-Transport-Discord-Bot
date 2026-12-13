@@ -3638,6 +3638,12 @@ async def ingest_trucky_company_jobs():
             if linked_credits['status'] != 'disabled':
                 print('TRUCKY LINKED ALLOCATION ' + json.dumps(linked_credits,sort_keys=True),flush=True)
             guild = bot.get_guild(GUILD_ID)
+            if guild is not None and os.getenv("AT_V2_MILEAGE_DIAGNOSTIC_DRIVERS"):
+                try:
+                    from selected_mileage_diagnostics import report_selected_drivers
+                    await report_selected_drivers(db_pool, guild)
+                except Exception as error:
+                    print(f"SELECTED MILEAGE AUDIT RETRY: {type(error).__name__}",flush=True)
             if guild is not None and linked_credits['status'] == 'linked_history_processed':
                 await reconcile_linked_trucky_career_records(guild)
                 await deliver_automatic_linked_progression(guild)
