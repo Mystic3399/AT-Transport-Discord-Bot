@@ -28,7 +28,8 @@ def normalize_verified_trucky_job(job, *, verified_provider_account_id, discord_
         return None
     if job.get("status") != "completed" or not isinstance(job.get("completed_at"), str) or not job["completed_at"]:
         return None
-    statistics = {'real_miles':'Real','race_miles':'Race'}.get(job.get('stats_type'))
+    from world_of_trucks_policy_v2 import trucky_statistics_and_vehicle
+    statistics, vehicle_type = trucky_statistics_and_vehicle(job)
     if statistics is None or job.get("distance_unit") != "km":
         return None
     # Observed authenticated API contract: game 1 = ETS2, game 2 = ATS.
@@ -43,11 +44,10 @@ def normalize_verified_trucky_job(job, *, verified_provider_account_id, discord_
         return None
     # World of Trucks is an event tag, not a reason to discard Real Miles.
     # Keep this adapter read-only until provider API verification is complete.
-    from world_of_trucks_policy_v2 import classify_job_mileage, authenticated_vehicle_type
+    from world_of_trucks_policy_v2 import classify_job_mileage
     event_tag = job.get("event_tag")
     if event_tag not in (None, "WoTr"):
         return None  # Unknown event tags require provider schema review.
-    vehicle_type = authenticated_vehicle_type(job)
     classification = classify_job_mileage('trucky',statistics+(', WoTr' if event_tag=='WoTr' else ''),
         game=game,max_speed=job.get('max_speed_kmh'),speed_unit='km/h',
         vehicle_type=vehicle_type)

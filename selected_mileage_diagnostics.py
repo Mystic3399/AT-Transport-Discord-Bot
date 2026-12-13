@@ -60,9 +60,28 @@ async def report_selected_drivers(pool, guild):
                         WHERE provider=$1 AND provider_account_id=$2 AND state<>'credited'
                         ORDER BY provider_job_id LIMIT 100
                     """,provider,account)
+                    coach_jobs = await conn.fetch("""
+                        SELECT h.provider_job_id,
+                               ARRAY_AGG(DISTINCT h.evidence->>'stats_type') AS stats,
+                               ARRAY_AGG(DISTINCT h.evidence->>'game_id') AS games,
+                               ARRAY_AGG(DISTINCT h.evidence->>'max_speed_kmh') AS speeds_kmh,
+                               ARRAY_AGG(DISTINCT h.evidence->>'driven_distance_km') AS distances_km,
+                               MAX(c.mileage_type) AS credited_type, MAX(c.miles) AS credited_miles,
+                               MAX(q.reason_code) AS hold_reason
+                        FROM pending_provider_job_history_v2 h
+                        LEFT JOIN unified_v2_production_credit_ledger c ON c.provider=h.provider
+                          AND c.provider_job_id=h.provider_job_id AND c.discord_user_id=$3
+                        LEFT JOIN automatic_mileage_holding_v2 q ON q.provider=h.provider
+                          AND q.provider_job_id=h.provider_job_id
+                        WHERE h.provider=$1 AND h.provider_account_id=$2
+                          AND h.source_kind='authenticated_api'
+                          AND h.evidence->>'stats_type' IN ('coaches_race_miles','coaches_real_miles')
+                        GROUP BY h.provider_job_id ORDER BY h.provider_job_id LIMIT 100
+                    """,provider,account,uid)
                     providers.append({"provider":provider,"account":account,"verified":link["verified"],
                                       "source_counts":[dict(x) for x in source],
-                                      "held_jobs":[dict(x) for x in held]})
+                                      "held_jobs":[dict(x) for x in held],
+                                      "coach_jobs":[dict(x) for x in coach_jobs]})
                 reports.append({"driver_number":number,"display_name":member.display_name,
                                 "totals":dict(totals),"ledger":[dict(x) for x in ledger],"providers":providers})
     payload=json.dumps(reports,sort_keys=True,default=str)

@@ -1131,7 +1131,8 @@ async def record_normalized_provider_job(
         if (not isinstance(classification_evidence,dict)
                 or set(classification_evidence) not in (
                     {'game','provider_stats_type','policy'},
-                    {'game','provider_stats_type','policy','max_speed_kmh'})
+                    {'game','provider_stats_type','policy','max_speed_kmh'},
+                    {'game','provider_stats_type','policy','max_speed_kmh','vehicle_type'})
                 or any(type(v) is not str for v in classification_evidence.values())):
             raise ValueError('Invalid classification evidence')
         audit_data['classification_evidence']=classification_evidence

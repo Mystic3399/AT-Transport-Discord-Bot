@@ -75,6 +75,38 @@ class VehicleSpeedPolicyTests(unittest.TestCase):
         self.assertIsNone(normalize_verified_trucky_job(
             job,verified_provider_account_id="999",discord_user_id=789))
 
+    def test_authenticated_coach_statistics_apply_existing_speed_policy(self):
+        job=dict(company_id=49041,id=123,user_id=456,game_id=1,status="completed",
+                 completed_at="2026-11-20T12:00:00Z",stats_type="coaches_race_miles",
+                 driven_distance_km="100",distance_unit="km")
+        for mph, expected in (("68","real"),("69","race"),("112","race"),("112.01",None)):
+            record=dict(job,max_speed_kmh=str(Decimal(mph)*Decimal("1.609344")))
+            candidate=normalize_verified_trucky_job(
+                record,verified_provider_account_id="456",discord_user_id=789)
+            if expected is None:
+                self.assertIsNone(candidate)
+            else:
+                self.assertEqual(candidate["mileage_type"],expected)
+                self.assertEqual(candidate["classification_evidence"]["vehicle_type"],"coach")
+        for extra in ({"vehicle_type":"truck","max_speed_kmh":"112"},
+                      {"game_id":2,"max_speed_kmh":"112"},
+                      {"max_speed_kmh":None}):
+            self.assertIsNone(normalize_verified_trucky_job(
+                dict(job,**extra),verified_provider_account_id="456",discord_user_id=789))
+        self.assertEqual(normalize_verified_trucky_job(
+            dict(job,stats_type="coaches_real_miles",max_speed_kmh="100"),
+            verified_provider_account_id="456",discord_user_id=789)["mileage_type"],"real")
+
+    def test_coach_statistics_in_pending_inventory(self):
+        evidence=dict(game_id=1,status="completed",stats_type="coaches_race_miles",
+                      max_speed_kmh="120",driven_distance_km="100",distance_unit="km",
+                      completed_at="2026-11-20T12:00:00Z")
+        row=dict(provider="trucky",provider_job_id="123",provider_account_id="456",
+                 source_kind="authenticated_api",evidence=evidence)
+        result=summarize_pending_trucky_mileage([row],{"456"},mileage_type="race")
+        self.assertEqual(result["verified_pending_jobs"],1)
+        self.assertFalse(result["mileage_awarded"])
+
     def test_historical_vehicle_conflicts_are_held_and_new_drivers_unverified(self):
         evidence=dict(game_id=1,status="completed",stats_type="race_miles",
                       max_speed_kmh=str(Decimal("68")*Decimal("1.609344")),

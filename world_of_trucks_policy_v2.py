@@ -102,6 +102,25 @@ def authenticated_vehicle_type(job):
     return kinds[0] if len(set(kinds)) == 1 else "unknown"
 
 
+def trucky_statistics_and_vehicle(job):
+    """Map exact authenticated Trucky coach statistics, never cargo names.
+
+    An explicit conflicting vehicle category still blocks the job. Standard
+    real/race labels keep the existing vehicle evidence and policy.
+    """
+    label = job.get("stats_type")
+    statistics = {
+        "real_miles": "Real", "race_miles": "Race",
+        "coaches_real_miles": "Real", "coaches_race_miles": "Race",
+    }.get(label) if isinstance(label, str) else None
+    vehicle = authenticated_vehicle_type(job)
+    if label in ("coaches_real_miles", "coaches_race_miles"):
+        if vehicle not in (None, "coach"):
+            return None, "unknown"
+        vehicle = "coach"
+    return statistics, vehicle
+
+
 def classify_job_mileage(provider, statistics, *, game, max_speed=None, speed_unit=None,
                          vehicle_type=None):
     """Apply A&T vehicle-specific Real/Race speed limits without rounding.

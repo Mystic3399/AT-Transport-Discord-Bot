@@ -8,7 +8,7 @@ from datetime import datetime,timezone
 from decimal import Decimal,InvalidOperation
 import json
 from unified_distance_units import KM_TO_MILES
-from world_of_trucks_policy_v2 import classify_job_mileage
+from world_of_trucks_policy_v2 import classify_job_mileage, trucky_statistics_and_vehicle
 
 CONFLICT_KEYS=('game_id','status','stats_type','driven_distance_km','distance_unit',
                'completed_at','max_speed_kmh','vehicle_type')
@@ -57,11 +57,11 @@ def summarize_pending_trucky_mileage(rows,verified_accounts,*,credited_jobs=(),t
         if merged is None:
             result['conflicting_jobs']+=1;continue
         e=merged['evidence'];account=merged['provider_account_id']
-        stats={'real_miles':'Real','race_miles':'Race'}.get(e.get('stats_type'))
+        stats, vehicle_type = trucky_statistics_and_vehicle(e)
         game={1:'ETS2',2:'ATS'}.get(e.get('game_id')) if type(e.get('game_id')) is int else None
         if e.get('status')!='completed' or stats is None:continue
         kind=classify_job_mileage('trucky',stats,game=game,max_speed=e.get('max_speed_kmh'),
-            speed_unit='km/h',vehicle_type=e.get('vehicle_type'))
+            speed_unit='km/h',vehicle_type=vehicle_type)
         if kind is None:
             result['classification_pending_jobs']+=1;continue
         if kind.mileage_type!=mileage_type:continue
