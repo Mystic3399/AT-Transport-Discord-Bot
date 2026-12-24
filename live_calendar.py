@@ -20,52 +20,28 @@ def date(value):
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 from calendar_art import render, upcoming_events
-from availability_calendar import availability_embeds, MARKER as AVAILABILITY_MARKER
+from availability_calendar import monthly_snapshot, MARKER as AVAILABILITY_MARKER
+from availability_art import render_availability, board_key, board_alt
 
-async def refresh_availability(bot,channel,overview,last_availability):
-    # Read the published event directory as well as the overview calendar, so
-    # non-convoy anniversaries and upcoming convoys are both considered.
+async def load_availability(overview,now):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
         async with session.get(URL+"/api/v3/public-events") as response:
-            response.raise_for_status(); public=await response.json()
-    now=datetime.now(timezone.utc)
-    payload,snapshot=availability_embeds(overview,public,now)
-    embeds=[discord.Embed.from_dict(e) for e in payload]
-    view=discord.ui.View(timeout=None)
-    view.add_item(discord.ui.Button(label="View calendar & convoys",url=URL+"/convoys"))
-    view.add_item(discord.ui.Button(label="VTC Hub",url=URL+"/vtc-hub/overview"))
-    existing=None
-    if last_availability and last_availability[0]==channel.id:
-        try:
-            candidate=await channel.fetch_message(last_availability[1])
-            if candidate.author.id==bot.user.id and candidate.content==AVAILABILITY_MARKER:
-                existing=candidate
-        except discord.NotFound:
-            pass
-    if not existing:
-        async for msg in channel.history(limit=100):
-            if msg.author.id==bot.user.id and msg.content==AVAILABILITY_MARKER:
-                existing=msg;break
-    if existing:
-        result=await existing.edit(content=AVAILABILITY_MARKER,embeds=embeds,attachments=[],view=view,allowed_mentions=discord.AllowedMentions.none())
-    else:
-        result=await channel.send(content=AVAILABILITY_MARKER,embeds=embeds,view=view,allowed_mentions=discord.AllowedMentions.none())
-    verified=await channel.fetch_message(result.id)
-    if len(verified.embeds)!=2 or any(e.title!=expected['title'] or e.description!=expected['description'] for e,expected in zip(verified.embeds,payload)):
-        raise RuntimeError("Monthly availability embed readback mismatch")
-    print("LIVE AVAILABILITY UPDATED:",snapshot['months'][0]['month'],"12 months","channel",verified.channel.id,"message",verified.id,"embeds",len(verified.embeds),"as of",now.isoformat(),flush=True)
-    return verified.channel.id,verified.id
+            response.raise_for_status();public=await response.json()
+    return monthly_snapshot(overview,public,now)
+
+# The user asked to combine the two bot-owned posts. Delete only this known,
+# superseded standalone after verified delivery of both graphics together.
+OLD_AVAILABILITY_CHANNEL=1577767126897266698
+OLD_AVAILABILITY_MESSAGE=1585566897842167932
 
 def install(bot):
     banner_cache = {}
     last_message = None
-    last_availability = None
     image_verified = False
+    cleanup_done = False
     @tasks.loop(minutes=1)
     async def refresh():
-        nonlocal last_message,image_verified,last_availability
-        data=None
-        channel=None
+        nonlocal last_message,image_verified,cleanup_done
         try:
             channel_id=os.getenv("LIVE_CALENDAR_CHANNEL_ID","")
             if not channel_id.isdigit(): return
@@ -73,6 +49,11 @@ def install(bot):
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
                 async with session.get(URL+"/api/public/overview") as response:
                     response.raise_for_status(); data=await response.json()
+            snapshot=None
+            try:
+                snapshot=await load_availability(data,datetime.now(timezone.utc))
+            except Exception as exc:
+                print("LIVE AVAILABILITY ERROR:",type(exc).__name__,str(exc)[:160],flush=True)
             now=datetime.now(timezone.utc)
             rows=upcoming_events(data,now)
             async def load_banner(session,r):
@@ -122,31 +103,72 @@ def install(bot):
                 async for msg in channel.history(limit=100):
                     if msg.author.id==bot.user.id and (msg.content.startswith(MARKER) or any(e.title==MARKER for e in msg.embeds)):
                         existing=msg; break
+            # Keep the date board attached until published commitments or the
+            # UK calendar date change; only the small timestamp and countdown
+            # image need updating each minute. Preserve a consistent attachment
+            # order (availability, then next-departure calendar).
+            prior_board=next((a for a in existing.attachments if a.filename.startswith("at-availability-") and a.filename.endswith(".jpg")),None) if existing else None
+            board=None
+            new_board_bytes=None
+            expected_board_name=None
+            if snapshot:
+                expected_board_name=f"at-availability-{board_key(snapshot)}.jpg"
+                if prior_board and prior_board.filename==expected_board_name:
+                    board=prior_board
+                else:
+                    picture_board=await asyncio.to_thread(render_availability,snapshot)
+                    new_board_bytes=picture_board.getvalue()
+                    board=discord.File(picture_board,filename=expected_board_name,description=board_alt(snapshot)[:1024])
+            elif prior_board:
+                board=prior_board
+                expected_board_name=prior_board.filename
+            attachments=([board] if board else [])+[file]
+            message_text=MARKER+chr(10)+embed.description
+            if snapshot:
+                stamp=datetime.now(timezone.utc)
+                message_text+=f"\n**Event availability • next 12 months** — checked {stamp.astimezone(UK).strftime('%d %b %Y %H:%M %Z')} (<t:{int(stamp.timestamp())}:R>). Clear dates show no published clash; confirm with Event Team."
+            elif board:
+                message_text+="\nAvailability sync delayed — last verified date board retained."
             if existing:
-                message=await existing.edit(content=MARKER+chr(10)+embed.description,embeds=[],attachments=[file],view=view)
+                message=await existing.edit(content=message_text,embeds=[],attachments=attachments,view=view,allowed_mentions=discord.AllowedMentions.none())
             else:
-                message=await channel.send(content=MARKER+chr(10)+embed.description,file=file,view=view)
+                message=await channel.send(content=message_text,files=attachments,view=view,allowed_mentions=discord.AllowedMentions.none())
             verified=await channel.fetch_message(message.id)
             last_message=(verified.channel.id,verified.id)
-            if len(verified.attachments)!=1 or verified.attachments[0].size!=len(image_bytes):
+            attached_calendar=next((a for a in verified.attachments if a.filename=="live-calendar.jpg"),None)
+            attached_board=next((a for a in verified.attachments if a.filename==expected_board_name),None)
+            expected_count=2 if board else 1
+            if len(verified.attachments)!=expected_count or not attached_calendar or attached_calendar.size!=len(image_bytes):
                 raise RuntimeError("Calendar attachment readback size mismatch")
+            if board and not attached_board:
+                raise RuntimeError("Availability board missing from combined post")
             if not image_verified:
-                exact=await verified.attachments[0].read()
+                exact=await attached_calendar.read()
                 if hashlib.sha256(exact).digest()!=hashlib.sha256(image_bytes).digest():
                     raise RuntimeError("Calendar attachment readback hash mismatch")
                 image_verified=True
                 print("LIVE CALENDAR IMAGE VERIFIED: V5",len(image_bytes),"bytes",hashlib.sha256(image_bytes).hexdigest())
+            if new_board_bytes is not None:
+                exact=await attached_board.read()
+                if hashlib.sha256(exact).digest()!=hashlib.sha256(new_board_bytes).digest():
+                    raise RuntimeError("Availability image readback hash mismatch")
+                print("LIVE AVAILABILITY ART VERIFIED:",expected_board_name,len(exact),"bytes",hashlib.sha256(exact).hexdigest(),flush=True)
             print("LIVE CALENDAR UPDATED: V5",len(rows),"events",sum(bool(r.get("_banner")) for r in rows[:3]),"visible banners", "channel",verified.channel.id,"message",verified.id,"attachments",len(verified.attachments),"image bytes",len(image_bytes))
+            if snapshot and attached_board:
+                print("LIVE AVAILABILITY COMBINED:",snapshot['months'][0]['month'],"12 months","channel",verified.channel.id,"message",verified.id,"attachments",len(verified.attachments),"board",expected_board_name,"as of",now.isoformat(),flush=True)
+                if not cleanup_done and channel.id==OLD_AVAILABILITY_CHANNEL:
+                    try:
+                        old=await channel.fetch_message(OLD_AVAILABILITY_MESSAGE)
+                        if old.id!=verified.id and old.author.id==bot.user.id and old.content==AVAILABILITY_MARKER:
+                            await old.delete()
+                            print("LIVE AVAILABILITY SUPERSEDED POST REMOVED:",old.id,flush=True)
+                    except discord.NotFound:
+                        print("LIVE AVAILABILITY SUPERSEDED POST ALREADY ABSENT",flush=True)
+                    except discord.Forbidden:
+                        print("LIVE AVAILABILITY CLEANUP ERROR: missing delete permission",flush=True)
+                    cleanup_done=True
         except Exception as exc:
             print("LIVE CALENDAR ERROR:",type(exc).__name__,str(exc)[:200])
-        finally:
-            # Independent from graphical rendering: a calendar artwork error
-            # cannot prevent the small availability snapshot from refreshing.
-            if data is not None and channel is not None:
-                try:
-                    last_availability=await refresh_availability(bot,channel,data,last_availability)
-                except Exception as exc:
-                    print("LIVE AVAILABILITY ERROR:",type(exc).__name__,str(exc)[:200],flush=True)
     @bot.listen("on_ready")
     async def start_calendar():
         if not refresh.is_running(): refresh.start()
