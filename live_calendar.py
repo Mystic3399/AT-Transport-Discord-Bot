@@ -23,6 +23,7 @@ from calendar_art import render, upcoming_events
 from availability_calendar import monthly_snapshot, MARKER as AVAILABILITY_MARKER
 from availability_art import render_availability, board_key, board_alt
 from calendar_roadbook import roadbook_embed
+from calendar_layout import calendar_embeds, verify_layout
 
 async def load_availability(overview,now):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
@@ -87,7 +88,6 @@ def install(bot):
             image_bytes=picture.getvalue()
             file=discord.File(picture,filename="live-calendar.jpg")
             roadbook_payload=roadbook_embed(rows,now,data.get("calendarEvents",[]))
-            roadbook=discord.Embed.from_dict(roadbook_payload)
             embed=discord.Embed(title=MARKER,color=0x26baff)
             embed.description=("Next departure: <t:"+str(int(date(rows[0]["depart_at"]).timestamp()))+":R>" if rows else "No upcoming convoys.")
             
@@ -108,8 +108,8 @@ def install(bot):
                         existing=msg; break
             # Keep the date board attached until published commitments or the
             # UK calendar date change; only the small timestamp and countdown
-            # image need updating each minute. Preserve a consistent attachment
-            # order (availability, then next-departure calendar).
+            # image need updating each minute. The explicit embed layout places
+            # live calendar first, roadbook second and annual availability last.
             prior_board=next((a for a in existing.attachments if a.filename.startswith("at-availability-") and a.filename.endswith(".jpg")),None) if existing else None
             board=None
             new_board_bytes=None
@@ -127,19 +127,23 @@ def install(bot):
                 expected_board_name=prior_board.filename
             attachments=([board] if board else [])+[file]
             message_text=MARKER+chr(10)+embed.description
+            stamp=datetime.now(timezone.utc)
             if snapshot:
-                stamp=datetime.now(timezone.utc)
-                message_text+=f"\n**Event availability • next 12 months** — checked {stamp.astimezone(UK).strftime('%d %b %Y %H:%M %Z')} (<t:{int(stamp.timestamp())}:R>). Clear dates show no published clash; confirm with Event Team."
+                availability_text=f"Checked {stamp.astimezone(UK).strftime('%d %b %Y %H:%M %Z')} (<t:{int(stamp.timestamp())}:R>). Clear dates show no published clash; confirm with Event Team."
             elif board:
-                message_text+="\nAvailability sync delayed — last verified date board retained."
-            if existing:
-                message=await existing.edit(content=message_text,embeds=[roadbook],attachments=attachments,view=view,allowed_mentions=discord.AllowedMentions.none())
+                availability_text="Availability sync delayed — last verified date board retained."
             else:
-                message=await channel.send(content=message_text,files=attachments,embeds=[roadbook],view=view,allowed_mentions=discord.AllowedMentions.none())
+                availability_text=None
+            layout=calendar_embeds(roadbook_payload,expected_board_name if board else None,availability_text)
+            embeds=[discord.Embed.from_dict(item) for item in layout]
+            if existing:
+                message=await existing.edit(content=message_text,embeds=embeds,attachments=attachments,view=view,allowed_mentions=discord.AllowedMentions.none())
+            else:
+                message=await channel.send(content=message_text,files=attachments,embeds=embeds,view=view,allowed_mentions=discord.AllowedMentions.none())
             verified=await channel.fetch_message(message.id)
             last_message=(verified.channel.id,verified.id)
-            if len(verified.embeds)!=1 or verified.embeds[0].title!=roadbook_payload['title'] or verified.embeds[0].description!=roadbook_payload['description'] or len(verified.embeds[0].fields)!=len(roadbook_payload['fields']) or any(f.name!=e['name'] or f.value!=e['value'] for f,e in zip(verified.embeds[0].fields,roadbook_payload['fields'])):
-                raise RuntimeError("Roadbook embed readback mismatch")
+            verify_layout([e.to_dict() for e in verified.embeds],layout)
+            print("LIVE CALENDAR LAYOUT VERIFIED: calendar → roadbook"+(" → annual availability" if board else ""), "channel",verified.channel.id,"message",verified.id,flush=True)
             print("LIVE ROADBOOK UPDATED:",len(rows),"convoys",len(roadbook_payload['fields']),"fields","channel",verified.channel.id,"message",verified.id,flush=True)
             attached_calendar=next((a for a in verified.attachments if a.filename=="live-calendar.jpg"),None)
             attached_board=next((a for a in verified.attachments if a.filename==expected_board_name),None)
