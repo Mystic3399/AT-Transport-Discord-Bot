@@ -23,7 +23,7 @@ from calendar_art import render, upcoming_events
 from availability_calendar import monthly_snapshot, MARKER as AVAILABILITY_MARKER
 from availability_art import render_availability, board_key, board_alt
 from calendar_roadbook import roadbook_embed
-from calendar_layout import calendar_embeds, verify_layout
+from calendar_layout import calendar_embeds, verify_layout, embedded_attachment_data
 
 async def load_availability(overview,now):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
@@ -36,14 +36,27 @@ async def load_availability(overview,now):
 OLD_AVAILABILITY_CHANNEL=1577767126897266698
 OLD_AVAILABILITY_MESSAGE=1585566897842167932
 
+def availability_attachment(message):
+    if not message:
+        return None
+    explicit=next((a for a in message.attachments if a.filename.startswith("at-availability-") and a.filename.endswith(".jpg")),None)
+    if explicit:
+        return explicit
+    # Discord omits an attachment from Message.attachments when it is used
+    # inside an embed. Recover only our board on the same channel from the
+    # fetched bot-owned message's official CDN image data.
+    data=embedded_attachment_data([e.to_dict() for e in message.embeds], message.channel.id)
+    return discord.Attachment(data=data,state=message._state) if data else None
+
 def install(bot):
     banner_cache = {}
     last_message = None
     image_verified = False
     cleanup_done = False
+    verified_board_id = None
     @tasks.loop(minutes=1)
     async def refresh():
-        nonlocal last_message,image_verified,cleanup_done
+        nonlocal last_message,image_verified,cleanup_done,verified_board_id
         try:
             channel_id=os.getenv("LIVE_CALENDAR_CHANNEL_ID","")
             if not channel_id.isdigit(): return
@@ -110,7 +123,7 @@ def install(bot):
             # UK calendar date change; only the small timestamp and countdown
             # image need updating each minute. The explicit embed layout places
             # live calendar first, roadbook second and annual availability last.
-            prior_board=next((a for a in existing.attachments if a.filename.startswith("at-availability-") and a.filename.endswith(".jpg")),None) if existing else None
+            prior_board=availability_attachment(existing)
             board=None
             new_board_bytes=None
             expected_board_name=None
@@ -146,11 +159,10 @@ def install(bot):
             print("LIVE CALENDAR LAYOUT VERIFIED: calendar → roadbook"+(" → annual availability" if board else ""), "channel",verified.channel.id,"message",verified.id,flush=True)
             print("LIVE ROADBOOK UPDATED:",len(rows),"convoys",len(roadbook_payload['fields']),"fields","channel",verified.channel.id,"message",verified.id,flush=True)
             attached_calendar=next((a for a in verified.attachments if a.filename=="live-calendar.jpg"),None)
-            attached_board=next((a for a in verified.attachments if a.filename==expected_board_name),None)
-            expected_count=2 if board else 1
-            if len(verified.attachments)!=expected_count or not attached_calendar or attached_calendar.size!=len(image_bytes):
+            attached_board=availability_attachment(verified) if board else None
+            if not attached_calendar or attached_calendar.size!=len(image_bytes):
                 raise RuntimeError("Calendar attachment readback size mismatch")
-            if board and not attached_board:
+            if board and (not attached_board or attached_board.filename!=expected_board_name):
                 raise RuntimeError("Availability board missing from combined post")
             if not image_verified:
                 exact=await attached_calendar.read()
@@ -158,14 +170,18 @@ def install(bot):
                     raise RuntimeError("Calendar attachment readback hash mismatch")
                 image_verified=True
                 print("LIVE CALENDAR IMAGE VERIFIED: V5",len(image_bytes),"bytes",hashlib.sha256(image_bytes).hexdigest())
-            if new_board_bytes is not None:
+            if attached_board and (new_board_bytes is not None or verified_board_id!=attached_board.id):
                 exact=await attached_board.read()
-                if hashlib.sha256(exact).digest()!=hashlib.sha256(new_board_bytes).digest():
+                with Image.open(io.BytesIO(exact)) as check: check.verify()
+                if new_board_bytes is not None and hashlib.sha256(exact).digest()!=hashlib.sha256(new_board_bytes).digest():
                     raise RuntimeError("Availability image readback hash mismatch")
-                print("LIVE AVAILABILITY ART VERIFIED:",expected_board_name,len(exact),"bytes",hashlib.sha256(exact).hexdigest(),flush=True)
+                verified_board_id=attached_board.id
+                print("LIVE AVAILABILITY ART VERIFIED:",expected_board_name,len(exact),"bytes",hashlib.sha256(exact).hexdigest(),"attachment",attached_board.id,flush=True)
+            if attached_board:
+                print("LIVE AVAILABILITY BOARD REFERENCE:",attached_board.id,"reused",bool(prior_board and prior_board.id==attached_board.id),flush=True)
             print("LIVE CALENDAR UPDATED: V5",len(rows),"events",sum(bool(r.get("_banner")) for r in rows[:3]),"visible banners", "channel",verified.channel.id,"message",verified.id,"attachments",len(verified.attachments),"image bytes",len(image_bytes))
             if snapshot and attached_board:
-                print("LIVE AVAILABILITY COMBINED:",snapshot['months'][0]['month'],"12 months","channel",verified.channel.id,"message",verified.id,"attachments",len(verified.attachments),"board",expected_board_name,"as of",now.isoformat(),flush=True)
+                print("LIVE AVAILABILITY COMBINED:",snapshot['months'][0]['month'],"12 months","channel",verified.channel.id,"message",verified.id,"graphics",2,"board",expected_board_name,"as of",now.isoformat(),flush=True)
                 if not cleanup_done and channel.id==OLD_AVAILABILITY_CHANNEL:
                     try:
                         old=await channel.fetch_message(OLD_AVAILABILITY_MESSAGE)

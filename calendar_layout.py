@@ -1,15 +1,13 @@
 """Explicit ordering for the combined live Discord calendar message."""
 from urllib.parse import urlsplit, unquote
+import re
 
 CALENDAR_FILENAME = "live-calendar.jpg"
 AVAILABILITY_TITLE = "A&T EVENT AVAILABILITY | Next 12 Months"
 
 def calendar_embeds(roadbook, board_name=None, availability_text=None):
-    """Each image is consumed by its own embed, not the attachment mosaic."""
-    embeds = [
-        {"color": 0x26BAFF, "image": {"url": "attachment://" + CALENDAR_FILENAME}},
-        roadbook,
-    ]
+    """Keep the live calendar as a full-width single attachment, annual board below text."""
+    embeds = [roadbook]
     if board_name:
         embeds.append({
             "title": AVAILABILITY_TITLE,
@@ -41,3 +39,22 @@ def verify_layout(actual, expected):
                 for a, b in zip(fields, sent["fields"])
             ):
                 raise RuntimeError("Roadbook embed readback mismatch")
+
+def embedded_attachment_data(embeds, channel_id):
+    """Identify the embedded availability attachment on this known channel.
+
+    Discord excludes embedded images from the ordinary attachment array.
+    Reconstruct only the exact server-provided attachment identifier so the
+    next edit can keep it without uploading the same board every minute.
+    """
+    for embed in embeds:
+        image=embed.get("image") or {}
+        url=image.get("url") or ""
+        parsed=urlsplit(url)
+        match=re.fullmatch(r"/attachments/(\d+)/(\d+)/(at-availability-[a-f0-9]+\.jpg)",parsed.path)
+        if parsed.scheme=="https" and parsed.hostname=="cdn.discordapp.com" and match and match[1]==str(channel_id):
+            return {"id":match[2], "filename":match[3], "url":url,
+                    "proxy_url":image.get("proxy_url") or url, "size":0,
+                    "width":image.get("width"), "height":image.get("height"),
+                    "content_type":"image/jpeg"}
+    return None
