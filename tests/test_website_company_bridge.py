@@ -88,3 +88,23 @@ class AllGameBridgeTests(unittest.IsolatedAsyncioTestCase):
         guild = SimpleNamespace(chunked=True, members=[SimpleNamespace(id=1, bot=False)])
         with self.assertRaises((RuntimeError, ValueError, OverflowError)):
             await collect_snapshot(CreditedPool({1: dict(real_miles=-1, trucky_race_miles=0)}), guild, legacy_profile, {})
+
+class WeeklyConn(Conn):
+    async def fetch(self,sql,ids,start,end):
+        assert "superseded_by_higher_real_credit" in sql
+        assert "j.delivered_at >= $2 AND j.delivered_at < $3" in sql
+        assert ids == [111111111111111111,222222222222222222]
+        assert start.isoformat() == '2026-12-14T00:00:00+00:00'
+        assert end.isoformat() == '2026-12-21T00:00:00+00:00'
+        return [dict(discord_user_id=ids[0],tb_real=1000,tr_real=234.4,tr_race=125.5,jobs=3)]
+class WeeklyPool:
+    def acquire(self): return Context(WeeklyConn())
+class WeeklyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_completed_week_uses_credited_source_and_separate_race(self):
+        from website_company_bridge import collect_weekly_ranking
+        from datetime import datetime, timezone
+        snap = await collect_weekly_ranking(WeeklyPool(),[dict(discordUserId='111111111111111111'),dict(discordUserId='222222222222222222')],datetime(2026,12,24,tzinfo=timezone.utc))
+        self.assertEqual(snap['start'],'2026-12-14')
+        self.assertEqual(snap['end'],'2026-12-21')
+        self.assertEqual(snap['profiles'][0],dict(discordUserId='111111111111111111',realMiles=1234,raceMiles=125.5,completedJobs=3,providerMileage=dict(trucksbookReal=1000,truckyReal=234.4,truckyRace=125.5)))
+        self.assertEqual(snap['profiles'][1]['realMiles'],0)

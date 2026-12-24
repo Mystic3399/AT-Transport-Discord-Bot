@@ -113,6 +113,11 @@ async def publish(pool, guild, read_profile, membership, career_builder=None):
                 raise RuntimeError(f'Website bridge HTTP {response.status}')
     print('WEBSITE COMPANY TOTALS PUBLISHED ' + json.dumps(snapshot['totals']) + f" profiles={len(snapshot['profiles'])}",flush=True)
 
+    try:
+        await publish_weekly_ranking(pool, snapshot['profiles'])
+    except Exception as error:
+        print('WEBSITE WEEKLY MILEAGE RETRY: '+str(error),flush=True)
+
     if career_builder:
         try:
             await publish_careers(guild, career_builder)
@@ -122,6 +127,66 @@ async def publish(pool, guild, read_profile, membership, career_builder=None):
         print('WEBSITE CREDITED GAME COVERAGE ' + json.dumps(await game_coverage(pool, snapshot['profiles'])), flush=True)
     except Exception as error:
         print('WEBSITE GAME COVERAGE UNAVAILABLE: ' + type(error).__name__, flush=True)
+
+
+# The weekly report is a read-only aggregate of the same credited deliveries
+# the Career Centre uses. Never re-award mileage or sum duplicate raw jobs.
+_last_weekly_publish = 0.0
+
+async def collect_weekly_ranking(pool, profiles, now=None):
+    from datetime import timedelta
+    from career_details import CREDITED_SQL
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    end = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=7)
+    ids = [int(p['discordUserId']) for p in profiles]
+    if len(ids) > 100:
+        raise RuntimeError('Weekly ranking exceeds snapshot profile limit')
+    # Reuse the existing canonical delivery CTE rather than raw provider exports.
+    # The CTE excludes TrucksBook credits superseded by higher Trucky credit.
+    # Limit the read to the completed UTC week, including separately credited Race.
+    async with pool.acquire() as connection:
+        async with connection.transaction(isolation='repeatable_read', readonly=True):
+            rows = await connection.fetch("""
+                SELECT j.discord_user_id,
+                    COALESCE(SUM(j.miles) FILTER(WHERE j.provider='trucksbook' AND j.mileage_type='real'),0) AS tb_real,
+                    COALESCE(SUM(j.miles) FILTER(WHERE j.provider='trucky' AND j.mileage_type='real'),0) AS tr_real,
+                    COALESCE(SUM(j.miles) FILTER(WHERE j.provider='trucky' AND j.mileage_type='race'),0) AS tr_race,
+                    COUNT(*) AS jobs
+                FROM (""" + CREDITED_SQL + """) j
+                WHERE j.delivered_at >= $2 AND j.delivered_at < $3
+                  AND j.miles > 0 AND ((j.provider='trucksbook' AND j.mileage_type='real')
+                    OR (j.provider='trucky' AND j.mileage_type IN ('real','race')))
+                GROUP BY j.discord_user_id
+            """, ids, start, end) if ids else []
+    by_id = {int(r['discord_user_id']): r for r in rows}
+    entries = []
+    for uid in ids:
+        row = by_id.get(uid)
+        tb, tr, race = (float(row[k]) for k in ('tb_real','tr_real','tr_race')) if row else (0.0,0.0,0.0)
+        jobs = int(row['jobs']) if row else 0
+        if not all(math.isfinite(v) and 0 <= v <= 9007199254740991 for v in (tb,tr,race,tb+tr,jobs)):
+            raise RuntimeError('Invalid weekly credited mileage')
+        entries.append(dict(discordUserId=str(uid),realMiles=math.floor(tb+tr),raceMiles=race,
+                            completedJobs=jobs,providerMileage=dict(trucksbookReal=tb,truckyReal=tr,truckyRace=race)))
+    return dict(version=1,source='at-command',mileagePolicy='higher-provider-mileage',
+                period='weekly',start=start.date().isoformat(),end=end.date().isoformat(),
+                generatedAt=now.isoformat(),profiles=entries)
+
+async def publish_weekly_ranking(pool, profiles):
+    global _last_weekly_publish
+    if _last_weekly_publish and time.monotonic()-_last_weekly_publish < 3600:
+        return
+    snapshot = await collect_weekly_ranking(pool, profiles)
+    path = '/api/integrations/command-bridge/rankings'
+    body = json.dumps(snapshot,separators=(',',':'))
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+        async with session.post('https://at-transport-ltd.com'+path,data=body.encode(),
+                                headers=service_headers('POST',path,body),allow_redirects=False) as response:
+            if response.status not in (200,202):
+                raise RuntimeError(f'Weekly ranking bridge HTTP {response.status}')
+    _last_weekly_publish = time.monotonic()
+    print(f"WEBSITE WEEKLY MILEAGE PUBLISHED {snapshot['start']} to {snapshot['end']} profiles={len(snapshot['profiles'])}",flush=True)
 
 _link_cache = {}
 _link_loaded = 0
