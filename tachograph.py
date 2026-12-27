@@ -518,7 +518,7 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
         heading(45,341,454,"CAREER RECORD")
         for i,(key,label,icon) in enumerate((
             ("jobs_completed","REAL JOBS","jobs-icon"),
-            ("average_job_distance","AVERAGE JOB","road-icon"),
+            ("average_job_distance","RECORDED AVG","road-icon"),
             ("longest_job_distance","LONGEST JOB","career-pin"),
             ("weekly_wins","WEEKLY WINS","trophy-icon"),
         )):

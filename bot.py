@@ -3547,7 +3547,7 @@ async def capture_configured_mileage_history():
                 for embed in message.embeds:
                     if not audit_source_allowed(message.webhook_id):
                         continue
-                    parsed = extract_trucksbook_job_from_embed(embed)
+                    parsed = trucksbook_job_with_channel_game(extract_trucksbook_job_from_embed(embed),channel.id)
                     if (parsed is None or parsed.get("unit") != "mi"
                             or explicit_audit_miles(embed) != parsed.get("accepted_distance")):
                         continue
@@ -3650,7 +3650,7 @@ async def ingest_trucky_company_jobs():
                 try:
                     import tacho_route_diagnostics
                     await tacho_route_diagnostics.report(db_pool,guild,"001",MILEAGE_AUDIT_CHANNEL_IDS,
-                        extract_trucksbook_job_from_embed,trucksbook_author_user_id,audit_source_allowed)
+                        extract_trucksbook_job_from_embed,trucksbook_author_user_id,audit_source_allowed,trucksbook_job_with_channel_game)
                 except Exception as error:
                     print(f"TACHO ROUTE EVIDENCE AUDIT RETRY: {type(error).__name__}",flush=True)
             if guild is not None and linked_credits['status'] == 'linked_history_processed':
@@ -4168,7 +4168,7 @@ async def on_message(message):
                     guild_id=getattr(message_guild, "id", None), expected_guild_id=GUILD_ID,
                     configured_webhook_id=os.getenv("TRUCKSBOOK_WEBHOOK_ID", "").strip(),
                     configured_webhook_ids=os.getenv("TRUCKSBOOK_HISTORY_WEBHOOK_IDS", "").strip(),
-                    parsed_job=extract_trucksbook_job_from_embed(history_embed),
+                    parsed_job=trucksbook_job_with_channel_game(extract_trucksbook_job_from_embed(history_embed),message.channel.id),
                     observed_account_id=trucksbook_author_user_id(history_data),
                     source_message_at=getattr(message, "created_at", None),
                     driver_label=(history_data.get("author") or {}).get("name"))
@@ -4604,6 +4604,17 @@ async def on_message(message):
 # MILEAGE AUDIT / REPAIR (ADMINISTRATOR ONLY)
 # --------------------------------------------------
 
+def trucksbook_job_with_channel_game(parsed, channel_id):
+    """A configured game-specific logbook supplies game provenance."""
+    if not isinstance(parsed,dict):
+        return parsed
+    channel=MILEAGE_AUDIT_CHANNEL_IDS.get(channel_id)
+    game={"ets2-logbook":"ETS2","ats-logbook":"ATS"}.get(channel)
+    if game and not parsed.get("game"):
+        return {**parsed,"game":game}
+    return parsed
+
+
 def extract_trucksbook_job_from_embed(embed):
     """Return audit fields from a TrucksBook delivery embed, if present."""
     data = embed.to_dict()
@@ -4638,7 +4649,11 @@ def extract_trucksbook_job_from_embed(embed):
         key = comparison_labels.get(label.strip().lower().rstrip(":"))
         if key and isinstance(value, str) and value.strip():
             # Multiple values for a single endpoint are conflicting evidence.
-            comparisons.setdefault(key, set()).add(value.strip())
+            cleaned=value.strip()
+            if key in ("origin","destination"):
+                cleaned=re.sub(r"^:flag_[a-z]{2}:\s*","",cleaned,flags=re.I).strip()
+            if cleaned:
+                comparisons.setdefault(key, set()).add(cleaned)
     for field in data.get("fields") or []:
         label = (field.get("name") or "").replace("**", "").strip()
         value = field.get("value") or ""

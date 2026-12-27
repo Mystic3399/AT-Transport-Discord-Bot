@@ -20,7 +20,7 @@ NS = {'re': re, 'datetime': datetime, 'timezone': timezone}
 for node in TREE.body:
     if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {'TRUCKSBOOK_NAME_ALIASES', 'MILEAGE_AUDIT_CHANNEL_IDS', 'MILEAGE_LINK_RECOVERY_SINCE', 'VERIFIED_HISTORICAL_REAL_REPAIRS'} for t in node.targets):
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'bot.py', 'exec'), NS)
-for name in ('is_real_statistics', 'extract_integer', 'extract_trucksbook_job_from_embed', 'trucksbook_author_user_id', 'verified_historical_real_repair'):
+for name in ('is_real_statistics', 'extract_integer', 'extract_trucksbook_job_from_embed', 'trucksbook_job_with_channel_game', 'trucksbook_author_user_id', 'verified_historical_real_repair'):
     load_function(name, NS)
 
 class Embed:
@@ -308,3 +308,15 @@ def test_linked_production_webhooks_only_retain_authenticated_evidence_never_dir
         assert retained.await_args_list[4].args[3] is None
         assert evidence[-1]['stats_type']=='Race'
     asyncio.run(run())
+
+
+def test_genuine_route_flags_and_game_specific_channel():
+    e=Embed()
+    e.data['fields'] += [{'name':'From','value':':flag_pt: Lisboa'}, {'name':'To','value':':flag_dk: Hirtshals'}]
+    parsed=NS['extract_trucksbook_job_from_embed'](e)
+    assert (parsed['origin'],parsed['destination'])==('Lisboa','Hirtshals')
+    channel_game=NS['trucksbook_job_with_channel_game']
+    assert channel_game(parsed,1541473875773362276)['game']=='ETS2'
+    assert channel_game(parsed,1541473916147605534)['game']=='ATS'
+    assert 'game' not in channel_game(parsed,1549420615868481656)
+    assert channel_game(dict(parsed,game='ATS'),1541473875773362276)['game']=='ATS'

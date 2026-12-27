@@ -179,8 +179,7 @@ async def safely_independent_trucky_real_after_trucksbook_processing(conn, candi
                     AND d.trucksbook_name <> ('__unlinked_driver_'||d.discord_user_id::text||'__'))
                 OR EXISTS(SELECT 1 FROM unified_provider_links l
                   WHERE l.discord_user_id=$1 AND l.provider='trucksbook'
-                    AND l.provider_account_id=h.provider_account_id
-                    AND l.verified_at IS NOT NULL)
+                    AND l.provider_account_id=h.provider_account_id)
               )) AS unpaid_tb_observations,
           (SELECT COUNT(*) FROM unified_v2_production_credit_ledger
             WHERE discord_user_id=$1 AND provider='trucky'
@@ -212,6 +211,84 @@ async def safely_independent_trucky_real_after_trucksbook_processing(conn, candi
         return False
 
 
+def plausible_unverified_trucksbook_overlap(candidate, rows):
+    """A near-time, near-distance credited TB job is a lead, never an award.
+
+    The TB credit belongs to this Discord driver already. A verified-source
+    observation for the exact job can distinguish routes/cargo, but an
+    unverified link may not establish provider ownership. Missing evidence
+    leaves an otherwise plausible pair held for review.
+    """
+    import re
+    from collections import defaultdict
+    def label(value):
+        if not isinstance(value,str):
+            return ""
+        return " ".join(re.sub(r"^:flag_[a-z]{2}:\s*", "", value.strip(),flags=re.I).casefold().split())
+    incoming=candidate.get("job_metadata") or {}
+    grouped=defaultdict(list)
+    for row in rows:
+        if (abs(Decimal(str(row["accepted_distance"]))-Decimal(str(candidate["miles"])))>Decimal(5)
+                or abs(row["processed_at"]-candidate["delivered_at"])>timedelta(minutes=30)):
+            continue
+        grouped[row["job_id"]].append(row)
+    for versions in grouped.values():
+        # All observations must positively distinguish the route/cargo; if
+        # any observation is absent or compatible, keep the possible overlap.
+        distinguish=[]
+        for row in versions:
+            value=row.get("evidence")
+            try:
+                value=json.loads(value) if isinstance(value,str) else value
+            except ValueError:
+                value=None
+            if not isinstance(value,dict):
+                distinguish.append(False);continue
+            # Use explicit game, two endpoints or cargo, never a guessed field.
+            # Full game-specific normalisation preserves known city aliases.
+            try:
+                left=_normalized_metadata(dict(incoming))
+                right=_normalized_metadata({k:label(value.get(k)) for k in ("game","origin","destination","cargo")})
+                distinguish.append(any(left[k]!=right[k] for k in left))
+            except ValueError:
+                # Partial evidence can distinguish by explicit cargo/game,
+                # not by an incomplete or possibly transliterated city name.
+                distinguish.append(any(label(value.get(k)) and label(incoming.get(k))
+                                       and label(value.get(k))!=label(incoming.get(k))
+                                       for k in ("game","cargo")))
+        if not all(distinguish):
+            return True
+    return False
+
+
+async def unverified_close_trucksbook_overlap(conn,candidate):
+    rows = await conn.fetch("""
+        SELECT p.job_id,p.accepted_distance,p.processed_at,h.evidence
+        FROM processed_jobs p LEFT JOIN pending_provider_job_history_v2 h
+          ON h.provider='trucksbook' AND h.provider_job_id=p.job_id
+          AND h.source_kind='verified_webhook_source'
+          AND (EXISTS(SELECT 1 FROM unified_provider_links l
+            WHERE l.discord_user_id=p.discord_user_id AND l.provider='trucksbook'
+              AND l.provider_account_id=h.provider_account_id)
+            OR EXISTS(SELECT 1 FROM driver_links d WHERE d.discord_user_id=p.discord_user_id
+              AND d.trucksbook_user_id::text=h.provider_account_id))
+        WHERE p.discord_user_id=$1 AND LOWER(p.statistics) LIKE 'real%'
+          AND p.accepted_distance>0
+          AND ABS(p.accepted_distance::numeric-$2::numeric)<=5
+          AND p.processed_at BETWEEN $3::timestamptz - INTERVAL '30 minutes'
+                                 AND $3::timestamptz + INTERVAL '30 minutes'
+          AND NOT EXISTS(SELECT 1 FROM pending_provider_job_history_v2 v
+            WHERE v.provider='trucksbook' AND v.provider_job_id=p.job_id
+              AND v.source_kind='verified_webhook_source'
+              AND (EXISTS(SELECT 1 FROM driver_links d WHERE d.discord_user_id=p.discord_user_id
+                  AND d.trucksbook_user_id::text=v.provider_account_id)
+                OR EXISTS(SELECT 1 FROM unified_provider_links l WHERE l.discord_user_id=p.discord_user_id
+                  AND l.provider='trucksbook' AND l.provider_account_id=v.provider_account_id
+                  AND l.verified_at IS NOT NULL)))
+        """,candidate["discord_user_id"],candidate["miles"],candidate["delivered_at"])
+    return plausible_unverified_trucksbook_overlap(candidate,[dict(r) for r in rows])
+
+
 async def reconcile_trucky(conn, candidate):
     """Return the credited TrucksBook amount being replaced, or a hold reason."""
     user = candidate["discord_user_id"]
@@ -230,6 +307,10 @@ async def reconcile_trucky(conn, candidate):
     if not candidate.get("job_metadata"):
         return None, "route_evidence_pending"
     incoming = dict(candidate, metadata=candidate["job_metadata"])
+    # An approved-routing (unverified) TB account must not make a close
+    # already-credited journey invisible and thereby release a second credit.
+    if await unverified_close_trucksbook_overlap(conn,candidate):
+        return None, "unverified_trucksbook_overlap_pending"
     rows = await conn.fetch("""
         SELECT p.job_id,p.accepted_distance,h.evidence
         FROM processed_jobs p JOIN pending_provider_job_history_v2 h
