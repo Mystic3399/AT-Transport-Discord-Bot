@@ -121,22 +121,55 @@ def corroborate(hint,payload):
     except (KeyError,ValueError,TypeError,AttributeError):return None
 
 class BoundedFeed:
-    """Coalesce prospective event requests; never poll or retry in a loop."""
-    def __init__(self,fetch=roster._read_report_payload,now=lambda:datetime.now(timezone.utc)):
+    """Event-driven, coalesced API reads, at most one request per minute.
+
+    A snapshot fetched before a delivery cannot corroborate a new delivery.
+    Wait for the next bounded refresh, then permit one delayed retry in case
+    the provider publishes the completed record after sending the webhook.
+    Do not run a timer or poll when no real deliveries arrive.
+    """
+    MIN_INTERVAL=timedelta(seconds=60)
+    PUBLICATION_DELAY=timedelta(seconds=10)
+    MAX_PENDING=32
+    def __init__(self,fetch=roster._read_report_payload,now=lambda:datetime.now(timezone.utc),sleep=asyncio.sleep):
         self.fetch=fetch
         self.now=now
+        self.sleep=sleep
         self.lock=asyncio.Lock()
         self.last_attempt=None
+        self.checked_at=None
         self.payload=None
-    async def read(self):
+        self.pending=0
+    async def read(self,not_before):
         async with self.lock:
             now=self.now()
-            if self.last_attempt is None or now-self.last_attempt>=timedelta(minutes=5):
-                self.payload=None
-                try:self.payload=await self.fetch()
-                except (roster._PublicReportTransient,ValueError,TypeError,asyncio.TimeoutError):pass
-                finally:self.last_attempt=self.now()
+            if not_before>now+timedelta(minutes=2):return None
+            if self.checked_at is not None and self.checked_at>=not_before:
+                return self.payload
+            due=not_before
+            if self.last_attempt is not None:
+                due=max(due,self.last_attempt+self.MIN_INTERVAL)
+            delay=max(0,(due-now).total_seconds())
+            if delay:
+                await self.sleep(delay)
+            self.payload=None
+            self.checked_at=self.now()
+            try:self.payload=await self.fetch()
+            except (roster._PublicReportTransient,ValueError,TypeError,asyncio.TimeoutError):pass
+            finally:self.last_attempt=self.now()
             return self.payload
+    async def match(self,hint):
+        if self.pending>=self.MAX_PENDING:return None
+        self.pending+=1
+        try:
+            data=await self.read(hint.at+self.PUBLICATION_DELAY)
+            job=corroborate(hint,data) if data is not None else None
+            if job is not None:return job
+            # A single bounded retry shares the same global interval. No
+            # refresh loops, no history scraping, and no tentative credit.
+            data=await self.read(self.now()+timedelta(seconds=1))
+            return corroborate(hint,data) if data is not None else None
+        finally:self.pending-=1
 feed=BoundedFeed()
 
 async def observe(message, guild_id, pool, *, env=None, source_feed=None):
@@ -149,8 +182,7 @@ async def observe(message, guild_id, pool, *, env=None, source_feed=None):
     if pin is not None and message.webhook_id!=pin:return "wrong_sender"
     hint=parse_hint(message)
     if hint is None:return "not_delivery"
-    payload=await (feed if source_feed is None else source_feed).read()
-    job=corroborate(hint,payload) if payload is not None else None
+    job=await (feed if source_feed is None else source_feed).match(hint)
     if job is None:return "not_corroborated"
     if pin is None:
         # Sender snowflake is non-secret metadata. Do not print message contents,

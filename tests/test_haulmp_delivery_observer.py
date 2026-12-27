@@ -65,16 +65,16 @@ def test_reject_unrecognized_embeds(change):
 
 @pytest.mark.asyncio
 async def test_only_exact_channel_webhooks_and_no_unpinned_write(capsys):
-    feed=SimpleNamespace(read=AsyncMock(return_value=payload()))
+    feed=SimpleNamespace(match=AsyncMock(return_value=h.corroborate(h.parse_hint(message()),payload())))
     pool=SimpleNamespace(acquire=lambda:pytest.fail('No database write in discovery'))
     assert await h.observe(message(webhook_id=None),GUILD,pool,env=ENV,source_feed=feed)=='disabled'
     assert await h.observe(message(channel=SimpleNamespace(id=1)),GUILD,pool,env=ENV,source_feed=feed)=='disabled'
     assert await h.observe(message(),1,pool,env=ENV,source_feed=feed)=='disabled'
     assert await h.observe(message(),GUILD,pool,env=ENV|{'AT_V2_ISOLATED_STAGING':'YES'},source_feed=feed)=='disabled'
     assert await h.observe(message(),GUILD,pool,env=ENV|{'AT_HAULMP_TRACKER_WEBHOOK_ID':'123456789012345678'},source_feed=feed)=='wrong_sender'
-    assert feed.read.await_count==0
+    assert feed.match.await_count==0
     assert await h.observe(message(),GUILD,pool,env=ENV,source_feed=feed)=='candidate'
-    assert feed.read.await_count==1
+    assert feed.match.await_count==1
     output=capsys.readouterr().out
     assert f'webhook_id={WH}' in output and 'no_credit=yes' in output
     assert USER_ID not in output and JOB_ID not in output and 'example_driver' not in output
@@ -87,7 +87,7 @@ async def test_pinned_public_record_insert_only_source_table():
         async def __aenter__(self):return Conn
         async def __aexit__(self,*args):pass
     pool=SimpleNamespace(acquire=lambda:Lease())
-    feed=SimpleNamespace(read=AsyncMock(return_value=payload()))
+    feed=SimpleNamespace(match=AsyncMock(return_value=h.corroborate(h.parse_hint(message()),payload())))
     env=ENV|{'AT_HAULMP_TRACKER_WEBHOOK_ID':str(WH)}
     assert await h.observe(message(),GUILD,pool,env=env,source_feed=feed)=='recorded'
     assert await h.observe(message(),GUILD,pool,env=env,source_feed=feed)=='duplicate'
@@ -100,14 +100,46 @@ async def test_pinned_public_record_insert_only_source_table():
 async def test_bounded_feed_coalesces_and_throttles():
     fetch=AsyncMock(side_effect=[payload(),ValueError('unavailable')])
     now=[AT]
-    f=h.BoundedFeed(fetch=fetch,now=lambda:now[0])
-    assert await f.read()==payload()
-    assert await f.read()==payload()
+    async def sleep(seconds):now[0]+=timedelta(seconds=seconds)
+    f=h.BoundedFeed(fetch=fetch,now=lambda:now[0],sleep=sleep)
+    assert await f.read(AT)==payload()
+    assert await f.read(AT)==payload()
     assert fetch.await_count==1
-    now[0]+=timedelta(minutes=5)
-    assert await f.read() is None
-    assert await f.read() is None
+    now[0]+=timedelta(seconds=10)
+    assert await f.read(now[0]) is None
+    assert now[0]==AT+timedelta(seconds=60)
+    assert await f.read(now[0]) is None
     assert fetch.await_count==2
+
+@pytest.mark.asyncio
+async def test_delivery_after_old_snapshot_triggers_fresh_coalesced_fetch():
+    older=payload();older['recent']=[]
+    fetch=AsyncMock(side_effect=[older,payload()])
+    now=[AT-timedelta(seconds=20)]
+    async def sleep(seconds):now[0]+=timedelta(seconds=seconds)
+    f=h.BoundedFeed(fetch=fetch,now=lambda:now[0],sleep=sleep)
+    await f.read(now[0])
+    now[0]=AT
+    hint=h.parse_hint(message())
+    job=await f.match(hint)
+    assert job.job_id==JOB_ID and fetch.await_count==2
+    assert now[0]==AT+timedelta(seconds=40)
+    assert (await f.match(hint)).job_id==JOB_ID
+    assert fetch.await_count==2
+
+@pytest.mark.asyncio
+async def test_provider_lags_retry_once_and_never_false_credit():
+    empty=payload();empty['recent']=[]
+    now=[AT]
+    async def sleep(seconds):now[0]+=timedelta(seconds=seconds)
+    fetch=AsyncMock(side_effect=[empty,payload()])
+    f=h.BoundedFeed(fetch=fetch,now=lambda:now[0],sleep=sleep)
+    assert (await f.match(h.parse_hint(message()))).job_id==JOB_ID
+    assert fetch.await_count==2 and now[0]==AT+timedelta(seconds=70)
+    fetch=AsyncMock(return_value=empty)
+    f=h.BoundedFeed(fetch=fetch,now=lambda:now[0],sleep=sleep)
+    assert await f.match(h.parse_hint(message())) is None
+    assert fetch.await_count==2 and f.pending==0
 
 @pytest.mark.asyncio
 async def test_bot_entry_point_isolated_before_legacy_webhook_processing(monkeypatch):
