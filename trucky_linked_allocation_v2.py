@@ -20,24 +20,41 @@ from trucky_verified_job_candidate_v2 import normalize_verified_trucky_job
 POLICY = 'steam_registered_company_member_link_v1'
 
 
-def activation_allowed(config=None):
+def activation_blockers(config=None):
+    """Reason codes for existing fail-closed guards; never reveal config values."""
     c = os.environ if config is None else config
-    return (
-        c.get('AT_V2_LINKED_TRUCKY_MILEAGE_ENABLED') == 'YES'
-        and c.get('AT_V2_PENDING_HISTORY_ENABLED') == 'YES'
-        and c.get('AT_V2_TRUCKY_API_INGEST_ENABLED') == 'YES'
-        and all(c.get(k) != 'YES' for k in (
-            'AT_V2_ISOLATED_STAGING', 'AT_V2_TEST_DATABASE_DISPOSABLE',
-            'AT_V2_MILEAGE_ENGINE_TEST_ENABLED', 'AT_V2_PRODUCTION_MILEAGE_ENABLED',
-            'AT_V2_PROGRESSION_ENABLED'))
-        and c.get('RAILWAY_PROJECT_ID') == '00313eef-3512-45ec-a4fa-fdcb815235a2'
-        and c.get('RAILWAY_ENVIRONMENT_ID') == '72d029c5-98b4-4440-8492-8db12620d9da'
-        and c.get('RAILWAY_SERVICE_ID') == '73f8817c-36be-423a-b68b-b457232cfcfd'
-        and bool(c.get('AT_V2_LINKED_MILEAGE_OWNER_APPROVAL_REF', '').strip())
-        and bool(re.fullmatch('[0-9a-f]{64}', c.get('AT_V2_LINKED_MILEAGE_DATABASE_SHA256', '')))
-        and bool(re.fullmatch('[0-9a-f]{40}', c.get('RAILWAY_GIT_COMMIT_SHA', '')))
-        and c.get('RAILWAY_GIT_COMMIT_SHA') == c.get('AT_V2_REGISTRATION_APPROVED_COMMIT')
-    )
+    blockers = []
+    for flag,code in (
+        ('AT_V2_LINKED_TRUCKY_MILEAGE_ENABLED','linked_mileage_disabled'),
+        ('AT_V2_PENDING_HISTORY_ENABLED','pending_history_disabled'),
+        ('AT_V2_TRUCKY_API_INGEST_ENABLED','api_ingestion_disabled'),
+    ):
+        if c.get(flag) != 'YES':
+            blockers.append(code)
+    if any(c.get(k) == 'YES' for k in (
+        'AT_V2_ISOLATED_STAGING','AT_V2_TEST_DATABASE_DISPOSABLE',
+        'AT_V2_MILEAGE_ENGINE_TEST_ENABLED','AT_V2_PRODUCTION_MILEAGE_ENABLED',
+        'AT_V2_PROGRESSION_ENABLED')):
+        blockers.append('incompatible_mileage_runtime')
+    if any(c.get(k) != expected for k,expected in (
+        ('RAILWAY_PROJECT_ID','00313eef-3512-45ec-a4fa-fdcb815235a2'),
+        ('RAILWAY_ENVIRONMENT_ID','72d029c5-98b4-4440-8492-8db12620d9da'),
+        ('RAILWAY_SERVICE_ID','73f8817c-36be-423a-b68b-b457232cfcfd'))):
+        blockers.append('production_target_mismatch')
+    if not c.get('AT_V2_LINKED_MILEAGE_OWNER_APPROVAL_REF','').strip():
+        blockers.append('owner_approval_missing')
+    if not re.fullmatch('[0-9a-f]{64}',c.get('AT_V2_LINKED_MILEAGE_DATABASE_SHA256','')):
+        blockers.append('database_approval_missing')
+    sha = c.get('RAILWAY_GIT_COMMIT_SHA','')
+    if not re.fullmatch('[0-9a-f]{40}',sha):
+        blockers.append('deployment_commit_unavailable')
+    elif sha != c.get('AT_V2_REGISTRATION_APPROVED_COMMIT'):
+        blockers.append('approved_release_commit_mismatch')
+    return tuple(blockers)
+
+
+def activation_allowed(config=None):
+    return not activation_blockers(config)
 
 
 def vault_candidate(versions, driver_id):
@@ -313,7 +330,8 @@ async def allocate_saved_linked_history(pool, *, alternate_member_ids=frozenset(
     inventories. A failed roster fetch prevents credits, never deletes evidence.
     """
     if not activation_allowed():
-        return {'status': 'disabled', 'mileage_awarded': False}
+        return {'status': 'disabled', 'mileage_awarded': False,
+                'blockers': list(activation_blockers())}
     from trucky_membership_adapter import fetch_current_member_ids
     members = await fetch_current_member_ids()
     async with pool.acquire() as conn:

@@ -118,7 +118,7 @@ class LinkedAllocationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(vault_candidate([observation(**change)],789))
 
     def test_ats_speed_policy_is_reused_not_rounded(self):
-        for speed,expected in (('130','real'),('132','race'),('131',None),('190',None)):
+        for speed,expected in (('130','real'),('130.356864','real'),('130.356865','race'),('131','race'),('132','race'),('190',None)):
             c=vault_candidate([observation(game_id=2,max_speed_kmh=speed)],789)
             self.assertEqual(c['mileage_type'] if c else None,expected)
 
@@ -256,3 +256,11 @@ class LinkedAllocationDatabaseTests(unittest.IsolatedAsyncioTestCase):
         other=await read_trucky_allocation_audit(self.pool,790)
         self.assertEqual(other['credited_real_jobs'],0)
         self.assertEqual(other['held_real_jobs'],0)
+
+def test_stale_deployment_approval_is_explicit_and_still_fail_closed():
+    from trucky_linked_allocation_v2 import activation_blockers
+    config=LinkedAllocationTests().config()
+    assert activation_blockers(config)==()
+    config['RAILWAY_GIT_COMMIT_SHA']='e'*40
+    assert activation_blockers(config)==('approved_release_commit_mismatch',)
+    assert not activation_allowed(config)

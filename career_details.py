@@ -25,10 +25,26 @@ WITH jobs AS (
  FROM unified_v2_production_credit_ledger c
  WHERE c.provider='trucky' AND c.discord_user_id=ANY($1::bigint[])
 )
-SELECT j.*, e.source_payload FROM jobs j
+SELECT j.*, e.source_payload, history.source_history FROM jobs j
 LEFT JOIN LATERAL (SELECT source_payload FROM unified_provider_job_events e
  WHERE e.provider=j.provider AND e.provider_job_id=j.job_id
  AND e.discord_user_id=j.discord_user_id LIMIT 1) e ON TRUE
+-- Most legacy TrucksBook credits were saved in processed_jobs before a
+-- unified job event existed. Route information was retained independently
+-- from the configured, authenticated company webhook. One aggregate per
+-- credited provider job preserves the mileage count and ordering.
+LEFT JOIN LATERAL (
+ SELECT jsonb_agg(jsonb_build_object(
+    'account_id', h.provider_account_id,
+    'distance', h.evidence->'distance', 'unit', h.evidence->'unit',
+    'stats_type', h.evidence->'stats_type', 'origin', h.evidence->'origin',
+    'destination', h.evidence->'destination', 'game', h.evidence->'game',
+    'cargo', h.evidence->'cargo')) source_history
+ FROM pending_provider_job_history_v2 h
+ WHERE j.provider='trucksbook' AND h.provider='trucksbook'
+   AND h.provider_job_id=j.job_id
+   AND h.source_kind='verified_webhook_source'
+) history ON TRUE
 ORDER BY j.delivered_at DESC NULLS LAST, j.provider, j.job_id
 """
 
@@ -37,28 +53,82 @@ def _label(value):
         return _label(value.get('name') or value.get('city') or value.get('city_name'))
     return ' '.join(str(value or '').split())[:100]
 
+def _trusted_trucksbook_metadata(row):
+    """Enrich an already credited TB job from exact, trusted source history.
+
+    This is a display-only fallback, not identity matching or an award path.
+    Reject contradictory versions, unknown units, and amounts that don't
+    match the credited delivery. Null historical fields are not invented.
+    """
+    if row.get('provider') != 'trucksbook':
+        return {}
+    history = row.get('source_history')
+    if isinstance(history, str):
+        try:
+            history = json.loads(history)
+        except (ValueError, TypeError):
+            return {}
+    if not isinstance(history, list) or not history:
+        return {}
+    from world_of_trucks_policy_v2 import classify_event_mileage
+    from decimal import InvalidOperation
+    accounts, fields = set(), defaultdict(set)
+    for item in history:
+        if not isinstance(item, dict):
+            return {}
+        account = item.get('account_id')
+        if account:
+            if not isinstance(account, str) or not account.isascii() or not account.isdecimal():
+                return {}
+            accounts.add(account)
+        # Retained webhook evidence is positive, explicitly labelled mileage,
+        # as required by the original accounting path.
+        if item.get('unit') != 'mi' or classify_event_mileage('trucksbook',item.get('stats_type')) is None:
+            return {}
+        if type(item.get('distance')) is not int or item['distance'] <= 0:
+            return {}
+        try:
+            if Decimal(str(item['distance'])) != Decimal(str(row['miles'])):
+                return {}
+        except (InvalidOperation, ValueError, KeyError, TypeError):
+            return {}
+        for field in ('origin','destination','game','cargo'):
+            value = item.get(field)
+            if isinstance(value, str) and value.strip():
+                fields[field].add(_label(value))
+    # A numeric provider account observed in the trusted source is required,
+    # but the credited row remains the sole authority for Discord ownership.
+    if len(accounts) != 1 or any(len(values)>1 for values in fields.values()):
+        return {}
+    return {key:next(iter(values)) for key,values in fields.items() if values}
+
+
 def delivery(row):
     payload = row.get('source_payload') or {}
     if isinstance(payload, str):
         try: payload = json.loads(payload)
         except (ValueError, TypeError): payload = {}
     if not isinstance(payload, dict): payload = {}
-    metadata = payload.get('job_metadata') or payload.get('classification_evidence') or {}
+    metadata = payload.get('job_metadata') or {}
     if not isinstance(metadata, dict): metadata = {}
+    classification = payload.get('classification_evidence') or {}
+    if not isinstance(classification, dict): classification = {}
     evidence = payload.get('evidence') or {}
     if not isinstance(evidence, dict): evidence = {}
-    sources = (metadata, evidence, payload)
+    sources = (metadata, classification, evidence, payload, _trusted_trucksbook_metadata(row))
     def pick(*keys):
-        return next((_label(s[k]) for s in sources for k in keys if s.get(k)), '')
+        return next((label for s in sources for k in keys
+                     if (label := _label(s.get(k)))), '')
     game = pick('game').upper()
     game = {'EUROTRUCKSIMULATOR2':'ETS2','AMERICANTRUCKSIMULATOR':'ATS','EURO TRUCK SIMULATOR 2':'ETS2','AMERICAN TRUCK SIMULATOR':'ATS'}.get(game,game)
     stamp = row.get('delivered_at')
     return dict(id=str(row['job_id']), provider='Trucky' if row['provider']=='trucky' else 'TrucksBook',
         type=row['mileage_type'], miles=float(row['miles']),
         game=game if game in ('ATS','ETS2') else None,
-        origin=pick('source_city_name','origin','source_city','departure_city'),
-        destination=pick('destination_city_name','destination','destination_city'),
+        origin=pick('source_city_name','origin','source_city','departure_city','from'),
+        destination=pick('destination_city_name','destination','destination_city','to'),
         cargo=pick('cargo_name','cargo'), deliveredAt=stamp.isoformat() if stamp else None)
+
 
 def summarise(rows, now=None):
     now=(now or datetime.now(UK)).astimezone(UK)

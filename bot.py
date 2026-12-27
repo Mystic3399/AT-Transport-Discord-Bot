@@ -3635,8 +3635,10 @@ async def ingest_trucky_company_jobs():
                    and status.get("discord") == "In server")
             linked_credits = await allocate_saved_linked_history(
                 db_pool, alternate_member_ids=alternate_members)
-            if linked_credits['status'] != 'disabled':
-                print('TRUCKY LINKED ALLOCATION ' + json.dumps(linked_credits,sort_keys=True),flush=True)
+            # A deploy that omits the exact approved release SHA must stay
+            # fail-closed, but a silent stop was indistinguishable from zero
+            # eligible jobs. Log non-sensitive blocker codes as well as awards.
+            print('TRUCKY LINKED ALLOCATION ' + json.dumps(linked_credits,sort_keys=True),flush=True)
             guild = bot.get_guild(GUILD_ID)
             if guild is not None and os.getenv("AT_V2_MILEAGE_DIAGNOSTIC_DRIVERS"):
                 try:
@@ -4608,8 +4610,33 @@ def extract_trucksbook_job_from_embed(embed):
             details = field.get("value") or ""
             break
 
+    # TrucksBook can place From/To in Details, separate named fields,
+    # or route/journey fields. Read only explicit labelled values; never
+    # guess locations from cargo, titles or delivery descriptions.
     comparison = {}
-    comparison_labels = {"from": "origin", "to": "destination", "cargo": "cargo", "game": "game"}
+    comparison_labels = {"from": "origin", "to": "destination", "origin": "origin",
+                         "destination": "destination", "departure city": "origin",
+                         "source city": "origin", "destination city": "destination",
+                         "cargo": "cargo", "game": "game"}
+    comparisons = {}
+    def observe_route(label, value):
+        key = comparison_labels.get(label.strip().lower().rstrip(":"))
+        if key and isinstance(value, str) and value.strip():
+            # Multiple values for a single endpoint are conflicting evidence.
+            comparisons.setdefault(key, set()).add(value.strip())
+    for field in data.get("fields") or []:
+        label = (field.get("name") or "").replace("**", "").strip()
+        value = field.get("value") or ""
+        if label.lower().rstrip(":") in comparison_labels:
+            observe_route(label, value.replace("**", ""))
+        if label.lower() in ("details", "route", "journey"):
+            for route_line in value.splitlines():
+                field_label, separator, field_value = route_line.replace("**", "").strip().partition(":")
+                if separator:
+                    observe_route(field_label, field_value)
+    comparison.update({key: next(iter(values)) for key, values in comparisons.items()
+                       if len(values) == 1})
+
     from world_of_trucks_policy_v2 import exceeds_mileage_speed_limit
 
     statistics = None
@@ -4618,8 +4645,6 @@ def extract_trucksbook_job_from_embed(embed):
         clean_line = line.replace("**", "").strip()
         lower_line = clean_line.lower()
         label, separator, value = clean_line.partition(":")
-        if separator and label.lower() in comparison_labels and value.strip():
-            comparison[comparison_labels[label.lower()]] = value.strip()
         if label.strip().lower() in ("status", "statistics") and any(
             part.strip().casefold() in ("cancelled", "canceled", "unlisted")
             for part in value.split(",")

@@ -103,7 +103,7 @@ async def test_career_projection_serializes_real_records_and_preserves_automatic
  assert result['featuredAchievement']==100000
  assert result['name']=='Mystic' and result['driverNumber']=='001'
  assert result['monthlyPosition']==2 and result['allTimePosition']==2
- assert result['raceRank']['remaining']==1085
+ assert result['raceRank']['remaining']==3585
  assert result['deliveries'][0]['origin']=='Seattle'
  assert result['accounts'][-1]['provider']=='Drivers Hub'
  assert json.loads(json.dumps(result))['raceMiles']==18915.99
@@ -187,3 +187,23 @@ def test_landscape_assets_cover_every_fleet_selection():
  data=dict(name='Driver',truckKey='volvo-fh6')
  with Image.open(career_summary_art.render(data)) as image:
   assert image.size==(1000,620)
+
+@pytest.mark.asyncio
+async def test_trucksbook_saved_verified_route_reaches_discord_card_without_credit_changes():
+    legacy=row(103,'2026-12-24T00:00:00+00:00',provider='trucksbook')
+    observed=dict(account_id='456',distance=103,unit='mi',stats_type='Real, WoTr',
+                  origin='Calais',destination='Paris',game='ETS2',cargo='Pet Food')
+    legacy['source_history']=json.dumps([observed,observed])
+    data=c.summarise([legacy],datetime(2026,12,27,tzinfo=UK))
+    data.update(name='Test',driverNumber='001',longestJob=103,monthlyPosition=1,allTimePosition=1)
+    assert data['monthlyRealMiles']==103
+    card=career_ui.CareerView(data,42).embed()
+    assert 'Calais → Paris' in card.fields[-1].value
+    assert '103 mi' in card.fields[-1].value
+    for invalid in ([dict(observed,distance=104)],[dict(observed,account_id=None)],
+                    [dict(observed,unit='km')],[dict(observed,stats_type='Race')],
+                    [observed,dict(observed,destination='Berlin')],
+                    [observed,dict(observed,account_id='789')]):
+        assert c.delivery(dict(legacy,source_history=invalid))['origin']==''
+    assert c.delivery(dict(legacy,source_history=[observed],source_payload={'job_metadata':{
+        'origin':'Dover','destination':'London'}}))['origin']=='Dover'

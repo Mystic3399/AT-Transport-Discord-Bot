@@ -258,3 +258,14 @@ class AuditApplyTests(unittest.TestCase):
 
 if __name__ == '__main__': unittest.main()
 
+
+def test_trucksbook_routes_from_explicit_named_and_journey_fields():
+    embed = Embed()
+    embed.data['fields'] += [{'name':'From','value':'Calais'},
+                             {'name':'Journey','value':'**To:** Paris\nGame: ETS2'}]
+    observed=NS['extract_trucksbook_job_from_embed'](embed)
+    assert (observed['origin'],observed['destination'],observed['game'])==('Calais','Paris','ETS2')
+    embed.data['fields'].append({'name':'Origin','value':'Berlin'})
+    assert 'origin' not in NS['extract_trucksbook_job_from_embed'](embed)
+    embed.data['fields'][0]['value']+='\nStatus: Cancelled'
+    assert NS['extract_trucksbook_job_from_embed'](embed) is None
