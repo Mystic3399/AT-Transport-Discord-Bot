@@ -2,6 +2,8 @@
 from pathlib import Path
 from io import BytesIO
 from decimal import Decimal, ROUND_CEILING
+from datetime import datetime, timezone
+from collections.abc import Mapping
 from zipfile import ZipFile
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 import tachograph
@@ -85,6 +87,19 @@ def _value(value):
 
 def _number_box(draw, box, value, accent, size=53):
     fit(draw, box, _value(value), size=size, fill=accent if value is not None else '#C8D1DC')
+
+
+def _public_haulmp(record):
+    """A displayed-only public total, never eligible job or ownership evidence."""
+    report = record.get('haulmp_public_report')
+    if not isinstance(report, Mapping) or report.get('status') not in ('fresh', 'stale'):
+        return None
+    miles = report.get('miles')
+    if not isinstance(miles, Decimal) or not miles.is_finite() or miles < 0:
+        return None
+    checked = report.get('checked_at')
+    checked = checked.astimezone(timezone.utc).strftime('%d %b %Y %H:%M UTC') if isinstance(checked, datetime) and checked.tzinfo and checked.utcoffset() is not None else 'CHECK TIME UNKNOWN'
+    return miles, report['status'] == 'stale', checked
 
 
 def _identity(img, d, name, record, box, rolebox, flagbox=None):
@@ -198,13 +213,23 @@ def render_source(name, source, record):
         _identity(img, d, name, record, (708,271,1100,326), (707,326,1220,374), (549,290,657,366))
         # Never infer company/Combined HaulMP miles from public roster totals.
         driven = record.get('haulmp_miles_driven') if record.get('status') == 'Verified' else None
-        _number_box(d, (806,500,1233,587), driven, accent, 67)
-        caption = 'SOURCE MILEAGE ONLY' if driven is not None else 'TRACKING NOT CONNECTED' if record.get('status') == 'Selected — review pending' else 'TRACKING UNAVAILABLE'
-        fit(d, (829,620,1196,650), caption, size=23, fill=accent)
+        public = _public_haulmp(record)
+        if public:
+            miles, stale, checked = public
+            _number_box(d, (806,500,1233,587), miles, '#FFE09A' if stale else accent, 67)
+            fit(d, (829,620,1196,650), 'PUBLIC REPORTED TOTAL' + (' • STALE' if stale else ''), size=23, fill='#FFE09A')
+        else:
+            _number_box(d, (806,500,1233,587), driven, accent, 67)
+            caption = 'SOURCE MILEAGE ONLY' if driven is not None else 'TRACKING NOT CONNECTED' if record.get('status') == 'Selected — review pending' else 'TRACKING UNAVAILABLE'
+            fit(d, (829,620,1196,650), caption, size=23, fill=accent)
         d.rounded_rectangle((1178,795,1512,837), radius=10, fill='#052723')
-        _status(d, (1182,796,1508,835), record.get('status'))
-        fit(d,(336,895,714,941),'A&T SOURCE CARD',size=29,fill='#D8FAEF')
-        fit(d,(725,895,1270,941),'DRIVEN BEYOND HORIZONS',size=34,fill='#E7FDF6')
+        _status(d, (1182,796,1508,835), 'Selected — review pending' if public else record.get('status'))
+        if public:
+            fit(d,(336,895,1270,919),'NOT CREDITED • OWNERSHIP UNVERIFIED • MILEAGE SCOPE UNKNOWN',size=23,fill='#FFE09A')
+            fit(d,(336,920,1270,941),('STALE • LAST CHECKED ' if stale else 'LAST CHECKED ')+checked,size=20,fill='#D8FAEF')
+        else:
+            fit(d,(336,895,714,941),'A&T SOURCE CARD',size=29,fill='#D8FAEF')
+            fit(d,(725,895,1270,941),'DRIVEN BEYOND HORIZONS',size=34,fill='#E7FDF6')
     else:
         raise ValueError('Unknown provider card source')
     return _out(img)
@@ -234,13 +259,19 @@ def render_master(name, record):
     fit(d, (615,384,985,461), label, size=36)
     _number_box(d, (446,596,617,668), record['real'], '#7ADDFF', 48)
     _number_box(d, (637,596,820,668), record['race'], '#FFD58A', 48)
-    if record['connections'].get('HaulMP')=='Selected — review pending':
+    public = _public_haulmp(record)
+    if public:
+        miles, stale, checked = public
+        _number_box(d, (839,597,1009,635), miles, '#FFE09A' if stale else '#83F3B6', 35)
+        fit(d, (839,636,1009,652), 'PUBLIC / NOT CREDITED', size=14, min_size=10, fill='#FFE09A')
+        fit(d, (839,652,1009,668), 'STALE' if stale else 'SCOPE UNKNOWN', size=14, min_size=10, fill='#FFE09A')
+    elif record['connections'].get('HaulMP')=='Selected — review pending':
         fit(d, (839,596,1009,668), 'NOT CONNECTED', size=24, fill='#83F3B6')
     else:
         _number_box(d, (839,596,1009,668), None, '#83F3B6', 40)
     for i, label in enumerate(('Steam','Discord','TrucksBook','Trucky','HaulMP','Drivers Hub')):
         y = 329+i*63
-        _status(d, (1341,y,1535,y+48), record['connections'].get(label, 'Status unavailable'))
+        _status(d, (1341,y,1535,y+48), 'Selected — review pending' if label=='HaulMP' and public else record['connections'].get(label, 'Status unavailable'))
     _bar(d, (203,816,755,845), record.get('real_rank'), '#287BA4')
     _bar(d, (944,816,1511,846), record.get('race_rank'), '#A25D24')
     fit(d, (428,906,690,946), 'MODS: 40K REAL OR 60K RACE', size=22, fill='#E9F6FF')

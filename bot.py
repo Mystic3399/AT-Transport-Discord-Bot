@@ -8374,6 +8374,7 @@ class CareerButton(discord.ui.DynamicItem[discord.ui.Button],template=r'at:caree
 async def make_tachograph(member, profile, side):
     # Fetch current Discord roles rather than relying on an old command member object.
     member = await member.guild.fetch_member(member.id)
+    haulmp_public_claim=None
     async with db_pool.acquire() as connection:
         async with connection.transaction():
             prefs = await tachograph.appearance(connection, member.id)
@@ -8394,6 +8395,8 @@ async def make_tachograph(member, profile, side):
             if side == 'front' and provider_cards.enabled():
                 source_accounts=await provider_cards.accounts(connection,member.id)
                 connections=await provider_cards.connections(connection,member.id,source_accounts,discord_connected=True)
+                if source_accounts['haulmp']['status'] in {'Selected — review pending','Verified'}:
+                    haulmp_public_claim=await provider_cards.haulmp_public_claim(connection,member.id)
     await website_company_bridge.refresh_hub_links()
     hub=website_company_bridge.cached_hub_link(member.id)
     if hub:
@@ -8405,6 +8408,8 @@ async def make_tachograph(member, profile, side):
         master['country_code']=prefs.get('country_code')
         from driver_number_integration import assigned_number
         master['driver_number']=assigned_number(member.id)
+        if haulmp_public_claim is not None:
+            await provider_cards.attach_haulmp_public_report(master,haulmp_public_claim,pool=db_pool,user=member.id)
         return await asyncio.to_thread(provider_cards.render_combined,member.display_name,master)
     card_name=member.display_name
     if provider_cards.enabled():
@@ -8470,6 +8475,7 @@ class TachographFlip(
 
 
 async def load_provider_card(member,source=None):
+    haulmp_public_claim=None
     async with db_pool.acquire() as conn:
         async with conn.transaction(readonly=True):
             profile=await fetch_driver_profile_stats(conn,member.id)
@@ -8479,11 +8485,15 @@ async def load_provider_card(member,source=None):
             if source=='combined' and profile is None:source='haulmp'
             if source!='combined':
                 record=await provider_cards.source_record(conn,member.id,source,statuses)
+                if source=='haulmp' and statuses['haulmp']['status'] in {'Selected — review pending','Verified'}:
+                    haulmp_public_claim=await provider_cards.haulmp_public_claim(conn,member.id)
                 record['country_code']=await conn.fetchval("SELECT country_code FROM driver_card_preferences WHERE discord_user_id=$1",member.id)
                 record['role']=tachograph.company_role(member,GUILD_ID)
                 from driver_number_integration import assigned_number
                 record['driver_number']=assigned_number(member.id)
     if source=='combined':return source,await make_tachograph(member,profile,'front'),None
+    if source=='haulmp' and haulmp_public_claim is not None:
+        await provider_cards.attach_haulmp_public_report(record,haulmp_public_claim,pool=db_pool,user=member.id)
     return source,await asyncio.to_thread(provider_cards.render,member.display_name,source,record),record
 
 

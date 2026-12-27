@@ -187,3 +187,90 @@ async def test_old_bare_intent_cannot_advance_sequence_after_fix():
     assert 'roster_membership_checked_at IS NOT NULL' in conn.fetchval.await_args.args[0]
     v=view(True,17);v['skipped_sources']=('trucky',);v['haulmp_requested']=False
     assert seq.stage(v)==4 and not seq.can_confirm(v)
+
+@pytest.mark.asyncio
+async def test_public_haulmp_claim_is_read_only_current_unique_and_flag_off():
+    conn=NS(fetchrow=AsyncMock(return_value={'requested_haulmp_id':'12345678-1234-5678-1234-567812345678',
+        'requested_haulmp_handle':'example'}),execute=AsyncMock())
+    with patch.object(pc,'haulmp_public_report_enabled',lambda:False):
+        assert await pc.haulmp_public_claim(conn,42) is None
+    conn.fetchrow.assert_not_called()
+    with patch.object(pc,'haulmp_public_report_enabled',lambda:True):
+        assert await pc.haulmp_public_claim(conn,42)==('12345678-1234-5678-1234-567812345678','example')
+        sql=conn.fetchrow.await_args.args[0]
+        assert 'roster_membership_checked_at IS NOT NULL' in sql
+        assert 'verification_channel_id=s.verification_channel_id' in sql
+        assert "p.status<>'suspended'" in sql
+        assert 'NOT EXISTS' in sql and 'other.discord_user_id<>h.discord_user_id' in sql
+        assert 'LOWER(other.requested_haulmp_id)=LOWER(h.requested_haulmp_id)' in sql
+        # SQL suppression of any duplicate claim returns no eligible report.
+        conn.fetchrow.return_value=None
+        assert await pc.haulmp_public_claim(conn,42) is None
+    conn.execute.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_public_haulmp_amount_display_does_not_mutate_canonical_metrics():
+    import haulmp_public_roster as roster
+    stamp=datetime(2026,12,27,12,0,tzinfo=timezone.utc)
+    master=pc.master_record({'real_miles':39999,'trucky_race_miles':'59999.99','jobs_completed':7,'total_jobs':9},{},'DEMO')
+    baseline={k:master[k] for k in ('real','race','haulmp','eligible_mileage','real_rank','race_rank','real_jobs','total_jobs')}
+    report=roster.PublicMileageReport(Decimal('87999'),stamp,'fresh')
+    with patch.object(pc,'haulmp_public_report_enabled',lambda:True),patch.object(roster,'public_report',AsyncMock(return_value=report)) as fetch:
+        await pc.attach_haulmp_public_report(master,('12345678-1234-5678-1234-567812345678','example'))
+        fetch.assert_awaited_once()
+    assert master['haulmp_public_report']=={'miles':Decimal('87999'),'checked_at':stamp,'status':'fresh'}
+    assert all(master[key]==value for key,value in baseline.items())
+    assert master['haulmp'] is None and not master['eligible_mileage']
+
+def test_default_haulmp_only_vs_existing_pending_or_verified_other_sources():
+    status={p:{'status':'Not linked'} for p in ('trucksbook','trucky','haulmp')}
+    status['haulmp']['status']='Selected — review pending'
+    assert pc.default_source(status)=='haulmp'
+    status['trucksbook']['status']='Linked — verification pending'
+    assert pc.default_source(status)=='combined'
+    status['trucksbook']['status']='Verified'
+    assert pc.default_source(status)=='trucksbook'
+    status['trucky']['status']='Verified'
+    assert pc.default_source(status)=='combined'
+
+@pytest.mark.asyncio
+async def test_actual_source_card_fetches_public_report_after_db_transaction_closes():
+    import asyncio
+    active=[]
+    class Tx:
+        async def __aenter__(self):active.append(True)
+        async def __aexit__(self,*args):active.pop()
+    class DB:
+        def acquire(self):return self
+        def transaction(self,**kwargs):return Tx()
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+        fetchval=AsyncMock(return_value='GB')
+    member=NS(id=42,display_name='Example',guild=NS(id=1))
+    statuses={'haulmp':{'status':'Selected — review pending'}}
+    claim=('12345678-1234-5678-1234-567812345678','example')
+    async def attach(record,observed,**kwargs):
+        assert not active and observed==claim and kwargs['user']==42
+        record['haulmp_public_report']={'miles':Decimal('123'), 'status':'fresh','checked_at':None}
+    cmd=actual('load_provider_card',dict(db_pool=DB(),fetch_driver_profile_stats=AsyncMock(return_value=None),
+        provider_cards=pc,tachograph=NS(company_role=lambda *_:'DEMO'),GUILD_ID=1,asyncio=asyncio))
+    with patch.object(pc,'accounts',AsyncMock(return_value=statuses)),patch.object(pc,'source_record',AsyncMock(return_value={'status':'Selected — review pending','mileage':None})),patch.object(pc,'haulmp_public_claim',AsyncMock(return_value=claim)),patch.object(pc,'attach_haulmp_public_report',attach),patch.object(pc,'render',lambda *args:BytesIO(b'png')):
+        source,image,record=await cmd(member,'haulmp')
+    assert source=='haulmp' and record['haulmp_public_report']['miles']==Decimal(123)
+    assert record['mileage'] is None
+
+@pytest.mark.asyncio
+async def test_public_report_rechecks_unique_claim_after_network_before_render():
+    import haulmp_public_roster as roster
+    stamp=datetime(2026,12,27,12,0,tzinfo=timezone.utc)
+    report=roster.PublicMileageReport(Decimal('100'),stamp,'fresh')
+    class DB:
+        def acquire(self):return self
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+    claim=('12345678-1234-5678-1234-567812345678','example')
+    record={}
+    with patch.object(pc,'haulmp_public_report_enabled',lambda:True),patch.object(roster,'public_report',AsyncMock(return_value=report)),patch.object(pc,'haulmp_public_claim',AsyncMock(return_value=None)) as reread:
+        await pc.attach_haulmp_public_report(record,claim,pool=DB(),user=42)
+        reread.assert_awaited_once()
+    assert 'haulmp_public_report' not in record

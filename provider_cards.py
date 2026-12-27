@@ -21,6 +21,48 @@ ALTER TABLE driver_haulmp_intent ADD COLUMN IF NOT EXISTS roster_membership_chec
 def enabled(env=None):
     return (os.environ if env is None else env).get('AT_PROVIDER_CARDS_ENABLED')=='YES'
 
+def haulmp_public_report_enabled(env=None):
+    return (os.environ if env is None else env).get('AT_HAULMP_PUBLIC_REPORT_ENABLED')=='YES'
+
+async def haulmp_public_claim(conn,user):
+    """Read only the current exact roster-checked claim, never infer ownership.
+
+    Conflicting local claims are suppressed even if the other claim is in a
+    closed historical room. No user can present another member's public total
+    as a uniquely matched account when multiple local claims exist.
+    """
+    if not haulmp_public_report_enabled():return None
+    row=await conn.fetchrow("""SELECT h.requested_haulmp_id,h.requested_haulmp_handle
+        FROM driver_haulmp_intent h JOIN unified_registration_sessions s USING(discord_user_id)
+          JOIN unified_driver_profiles p USING(discord_user_id)
+        WHERE h.discord_user_id=$1 AND s.status<>'cancelled' AND p.status<>'suspended'
+          AND h.verification_channel_id=s.verification_channel_id
+          AND h.roster_membership_checked_at IS NOT NULL
+          AND h.requested_haulmp_id IS NOT NULL AND h.requested_haulmp_handle IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM driver_haulmp_intent other
+             WHERE other.discord_user_id<>h.discord_user_id
+               AND LOWER(other.requested_haulmp_id)=LOWER(h.requested_haulmp_id))""",user)
+    return (row['requested_haulmp_id'],row['requested_haulmp_handle']) if row else None
+
+async def attach_haulmp_public_report(record,claim,*,pool=None,user=None):
+    """Presentation only; separate field, never source history or canonical miles."""
+    if not haulmp_public_report_enabled() or claim is None:return
+    import haulmp_public_roster
+    try:
+        report=await haulmp_public_roster.public_report(*claim)
+        if report.status not in ('fresh','stale','unavailable'):return
+        # Network work has completed outside the database transaction. Recheck
+        # the current exact unique claim before rendering; a competing local
+        # claim/session change during a cache refresh suppresses display.
+        if pool is not None:
+            async with pool.acquire() as conn:
+                if await haulmp_public_claim(conn,user)!=claim:return
+        record['haulmp_public_report']={'miles':report.miles,'checked_at':report.checked_at,'status':report.status}
+        if 'note' in record and report.status in ('fresh','stale') and report.miles is not None:
+            record['note']='HaulMP public roster total; ownership and company/lifetime scope unverified. Display only — not credited.'
+    except Exception as error:
+        print(f'HAULMP PUBLIC REPORT UNAVAILABLE: {type(error).__name__}',flush=True)
+
 async def request_haulmp(pool,user,channel,membership):
     from haulmp_public_roster import MembershipMatch
     # Never record bare requests or self-claimed stable IDs. The read-only
@@ -236,6 +278,15 @@ def render(name,source,record,back=False):
         for i,j in enumerate(data['history'][:6]):
             route=' → '.join(x for x in (j.get('origin'),j.get('destination')) if x) or 'Route unavailable'
             txt(54,228+i*50,route,25,width=790);txt(895,228+i*50,f"{j['miles']:,.1f} mi",25,accent,240)
-    else:txt(54,280,'SOURCE HISTORY NOT AVAILABLE',42)
+    else:
+        report=record.get('haulmp_public_report') if source=='haulmp' else None
+        if report and report.get('status') in ('fresh','stale') and report.get('miles') is not None:
+            txt(54,228,'PUBLIC REPORTED TOTAL (NOT CREDITED)',32,accent)
+            txt(54,290,f"{report['miles']:,.1f} mi",50)
+            checked=report.get('checked_at')
+            stamp=checked.strftime('%Y-%m-%d %H:%M UTC') if checked is not None else 'Unknown'
+            txt(54,365,('STALE • ' if report['status']=='stale' else '')+'Last checked '+stamp,25)
+            txt(54,420,'Ownership unverified • Source job history not available',25)
+        else:txt(54,280,'SOURCE HISTORY NOT AVAILABLE',42)
     txt(54,574,record['note'],23,width=1090);txt(54,615,'Source records can overlap; Combined counts eligible journeys once.',21,accent)
     out=BytesIO();img.save(out,'PNG');out.seek(0);return out

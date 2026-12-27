@@ -1,5 +1,6 @@
 """Deterministic renderer regressions; no actual driver identity or totals."""
 from decimal import Decimal
+from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 from PIL import Image
 import provider_premium_art as art
@@ -74,3 +75,39 @@ def test_haulmp_roster_found_has_no_verified_tick_and_combined_has_separate_trac
         strings=[str(call.args[2]) for call in fit.call_args_list]
         assert 'MEMBER CONFIRMED' in strings and 'NOT CONNECTED' in strings
         assert 'VERIFIED' not in strings
+
+
+def test_only_separate_report_is_displayed_and_never_counted_or_verified():
+    report={'miles':Decimal('123456789.99'),'status':'fresh',
+            'checked_at':datetime(2026,12,27,13,20,tzinfo=timezone.utc)}
+    record={'status':'Selected — review pending','haulmp_public_report':report,
+            'haulmp_miles_driven':987654321,'role':'DEMO ONLY'}
+    master={**record,'real':Decimal(39999),'race':Decimal(59999),
+            'connections':{'HaulMP':'Selected — review pending'}}
+    with patch.object(art,'fit',wraps=art.fit) as fit:
+        with Image.open(art.render_source('Demo Driver','haulmp',record)) as img:
+            assert img.size==(1584,993)
+        strings=[str(call.args[2]) for call in fit.call_args_list]
+        assert '123,456,789' in strings and 'PUBLIC REPORTED TOTAL' in strings
+        assert '987,654,321' not in strings and 'VERIFIED' not in strings
+        assert 'NOT CREDITED • OWNERSHIP UNVERIFIED • MILEAGE SCOPE UNKNOWN' in strings
+        assert 'LAST CHECKED 27 Dec 2026 13:20 UTC' in strings
+        fit.reset_mock()
+        with Image.open(art.render_master('Demo Driver',master)) as img:
+            assert img.size==(1584,993)
+        strings=[str(call.args[2]) for call in fit.call_args_list]
+        assert '39,999' in strings and '59,999' in strings and '123,456,789' in strings
+        assert 'PUBLIC / NOT CREDITED' in strings and 'SCOPE UNKNOWN' in strings
+        assert 'MEMBER CONFIRMED' in strings and 'VERIFIED' not in strings
+
+
+def test_public_report_stale_and_zero_are_explicit_and_invalid_reports_ignored():
+    assert art._public_haulmp({'haulmp_public_report':{'miles':Decimal(0),'status':'stale'}})==(Decimal(0),True,'CHECK TIME UNKNOWN')
+    for miles in (None,Decimal('-1'),Decimal('NaN'),Decimal('Infinity'),True,0):
+        assert art._public_haulmp({'haulmp_public_report':{'miles':miles,'status':'fresh'}}) is None
+    assert art._public_haulmp({'haulmp_public_report':{'miles':Decimal(100),'status':'unavailable'}}) is None
+    with patch.object(art,'fit',wraps=art.fit) as fit:
+        record={'status':'Selected — review pending','haulmp_public_report':{'miles':Decimal(0),'status':'stale'}}
+        art.render_source('Demo Driver','haulmp',record)
+        strings=[str(call.args[2]) for call in fit.call_args_list]
+        assert '0' in strings and 'PUBLIC REPORTED TOTAL • STALE' in strings

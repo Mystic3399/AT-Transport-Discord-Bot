@@ -200,3 +200,164 @@ async def lookup_membership(handle):
         return exact_membership_match(payload,handle)
     except (aiohttp.ClientError,asyncio.TimeoutError,ValueError,TypeError):
         return MembershipMatch('unavailable')
+
+# Display-only cache retains no recent deliveries, names, or ownership proof.
+import asyncio
+from datetime import timezone, timedelta
+from types import MappingProxyType
+from uuid import UUID
+import re
+
+_REPORT_TTL = timedelta(minutes=5)
+_REPORT_MAX_AGE = timedelta(minutes=15)
+_REPORT_MAX_KM = 10**12
+
+@dataclass(frozen=True)
+class PublicMileageReport:
+    miles: Decimal | None
+    checked_at: datetime | None
+    status: str
+
+@dataclass(frozen=True)
+class _ReportSnapshot:
+    members: Mapping[str, tuple[str, int]]
+    checked_at: datetime
+
+class _PublicReportTransient(Exception):
+    """No authoritative company snapshot received."""
+
+
+def _report_id(value):
+    if not isinstance(value, str):
+        raise ValueError('Invalid HaulMP stable ID')
+    try:
+        canonical = str(UUID(value))
+    except ValueError:
+        raise ValueError('Invalid HaulMP stable ID') from None
+    if canonical != value.lower():
+        raise ValueError('Invalid HaulMP stable ID')
+    return canonical
+
+
+def _report_handle(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,40}', value):
+        raise ValueError('Invalid HaulMP handle')
+    return value.casefold()
+
+
+def _parse_report_snapshot(payload, checked_at):
+    if not isinstance(payload, dict) or not isinstance(payload.get('company'), dict):
+        raise ValueError('Invalid HaulMP public company response')
+    company = payload['company']
+    if company.get('id') != AT_COMPANY_ID or (
+        not isinstance(company.get('slug'), str) or
+        company['slug'].casefold() != COMPANY_SLUG.casefold()
+    ):
+        raise ValueError('HaulMP company identity mismatch')
+    roster = payload.get('roster')
+    if not isinstance(roster, list) or len(roster) > 5000:
+        raise ValueError('Invalid HaulMP public roster')
+    members = {}
+    handles = set()
+    for row in roster:
+        if not isinstance(row, dict) or not isinstance(row.get('driver'), dict):
+            raise ValueError('Invalid HaulMP public member')
+        driver = row['driver']
+        stable = _report_id(driver.get('id'))
+        handle = _report_handle(driver.get('handle'))
+        km = _integer(row.get('kmTotal'), 'kmTotal')
+        if km > _REPORT_MAX_KM or stable in members or handle in handles:
+            raise ValueError('Invalid or ambiguous HaulMP public roster')
+        members[stable] = (handle, km)
+        handles.add(handle)
+    return _ReportSnapshot(MappingProxyType(members), checked_at)
+
+
+async def _read_report_payload():
+    """A bounded fixed public GET; requested ID/handle is never sent."""
+    import aiohttp, json
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=12), cookie_jar=aiohttp.DummyCookieJar()
+        ) as session:
+            async with session.get(
+                PUBLIC_COMPANY_URL,
+                headers={'Accept':'application/json','User-Agent':'A&T Transport Discord mileage report'},
+                allow_redirects=False
+            ) as response:
+                if response.status == 429 or 500 <= response.status <= 599:
+                    raise _PublicReportTransient()
+                if response.status != 200 or response.content_type != 'application/json':
+                    raise ValueError('Invalid HaulMP public report response')
+                total = 0
+                parts = []
+                async for chunk in response.content.iter_chunked(65536):
+                    total += len(chunk)
+                    if total > 1_048_576:
+                        raise ValueError('HaulMP public report response too large')
+                    parts.append(chunk)
+                return json.loads(b''.join(parts))
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        raise _PublicReportTransient() from None
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+class _PublicReportCache:
+    """Single-company in-memory cache, on-demand and coalesced, no poller."""
+    def __init__(self, fetch=_read_report_payload, now=_now):
+        self._fetch = fetch
+        self._now = now
+        self._lock = asyncio.Lock()
+        self._snapshot = None
+        self._last_attempt = None
+
+    async def report(self, stable_id, handle):
+        try:
+            stable_id = _report_id(stable_id)
+            handle = _report_handle(handle)
+        except ValueError:
+            return PublicMileageReport(None, None, 'unavailable')
+
+        async with self._lock:
+            now = self._now()
+            # Throttle failed fetches as well, avoiding serial retry storms.
+            if self._last_attempt is None or now - self._last_attempt >= _REPORT_TTL:
+                try:
+                    payload = await self._fetch()
+                    self._snapshot = _parse_report_snapshot(payload, self._now())
+                except (_PublicReportTransient, asyncio.TimeoutError):
+                    pass
+                except (ValueError, TypeError):
+                    # Never present old data after an invalid or ambiguous
+                    # authoritative company response.
+                    self._snapshot = None
+                finally:
+                    self._last_attempt = self._now()
+            snapshot = self._snapshot
+            if snapshot is None:
+                return PublicMileageReport(None, None, 'unavailable')
+            age = self._now() - snapshot.checked_at
+            if age < timedelta(0) or age > _REPORT_MAX_AGE:
+                self._snapshot = None
+                return PublicMileageReport(None, None, 'unavailable')
+            member = snapshot.members.get(stable_id)
+            if member is None or member[0] != handle:
+                return PublicMileageReport(None, snapshot.checked_at, 'unavailable')
+            status = 'fresh' if age < _REPORT_TTL else 'stale'
+            return PublicMileageReport(Decimal(member[1]) * KM_TO_MILES, snapshot.checked_at, status)
+
+
+_public_report_cache = _PublicReportCache()
+
+
+async def public_report(stable_id, handle):
+    """Report provider kmTotal converted to miles; scope is unconfirmed.
+
+    Does not verify identity, prove company-only mileage, contribute to job
+    credits, or provide any eligibility or role changes. Explicit zero is
+    returned only when present in the authoritative report.
+    """
+    return await _public_report_cache.report(stable_id, handle)

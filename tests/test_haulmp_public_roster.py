@@ -111,3 +111,127 @@ async def test_live_adapter_uses_one_fixed_public_request_and_no_claim_in_url(mo
     assert calls[0][1]['allow_redirects'] is False
     assert set(calls[0][1]['headers'])=={'Accept','User-Agent'}
     assert 'Driver_One' not in str(calls)
+
+def report_fixture():
+    return {'company':{'id':h.AT_COMPANY_ID,'slug':h.COMPANY_SLUG},'roster':[
+        {'driver':{'id':'12345678-1234-5678-1234-567812345678','handle':'Driver_One','displayName':'Not a handle'},'kmTotal':2000},
+        {'driver':{'id':'12345678-1234-5678-1234-567812345679','handle':'Driver_Two'},'kmTotal':0}
+    ],'recent':[{'private':'ignored'}]}
+
+
+@pytest.mark.asyncio
+async def test_report_cache_exact_match_and_explicit_zero():
+    p=report_fixture();calls=[]
+    async def fetch():
+        calls.append(1)
+        return p
+    cache=h._PublicReportCache(fetch=fetch)
+    first,second=[row['driver']['id'] for row in p['roster']]
+    assert (await cache.report(first,'wrong')).status=='unavailable'
+    r=await cache.report(first,'DRIVER_ONE')
+    assert r.status=='fresh' and r.miles==2000*KM_TO_MILES
+    assert (await cache.report(second,'Driver_Two')).miles == 0
+    assert (await cache.report(second,'Driver_One')).miles is None
+    assert (await cache.report(first,'Not a handle')).miles is None
+    assert len(calls)==1
+    assert not hasattr(cache._snapshot,'recent')
+    assert 'Not a handle' not in str(cache._snapshot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mutation',['missing','rename','changed-id','duplicate-handle','duplicate-id','bad-km','wrong-company'])
+async def test_report_cache_never_uses_stale_after_authoritative_change(mutation):
+    from datetime import datetime,timezone,timedelta
+    p=report_fixture()
+    clock=[datetime.now(timezone.utc)]
+    async def fetch(): return p
+    cache=h._PublicReportCache(fetch=fetch,now=lambda:clock[0])
+    first=p['roster'][0]['driver']['id']
+    assert (await cache.report(first,'Driver_One')).miles is not None
+    clock[0]+=timedelta(minutes=5)
+    if mutation=='missing':p['roster'].pop(0)
+    if mutation=='rename':p['roster'][0]['driver']['handle']='Renamed'
+    if mutation=='changed-id':p['roster'][0]['driver']['id']='12345678-1234-5678-1234-567812345680'
+    if mutation=='duplicate-handle':p['roster'][1]['driver']['handle']='DRIVER_ONE'
+    if mutation=='duplicate-id':p['roster'][1]['driver']['id']=first
+    if mutation=='bad-km':p['roster'][0]['kmTotal']=True
+    if mutation=='wrong-company':p['company']['id']='other'
+    result=await cache.report(first,'Driver_One')
+    assert result.status=='unavailable' and result.miles is None
+
+
+@pytest.mark.asyncio
+async def test_report_coalesces_refresh_timeout_stale_and_recovers_decrease():
+    import asyncio
+    from datetime import datetime,timezone,timedelta
+    clock=[datetime.now(timezone.utc)]
+    calls=[]
+    p=report_fixture()
+    failed=False
+    async def fetch():
+        calls.append(1)
+        await asyncio.sleep(.01)
+        if failed:raise asyncio.TimeoutError()
+        return p
+    cache=h._PublicReportCache(fetch=fetch,now=lambda:clock[0])
+    first=p['roster'][0]['driver']['id']
+    async def many():return await asyncio.gather(*[cache.report(first,'Driver_One') for _ in range(20)])
+    results=await many()
+    assert len(calls)==1 and all(x.status=='fresh' for x in results)
+    original=results[0]
+    clock[0]+=timedelta(minutes=5)
+    failed=True
+    results=await many()
+    assert len(calls)==2 and all(x.status=='stale' and x.checked_at==original.checked_at for x in results)
+    clock[0]+=timedelta(minutes=11)
+    results=await many()
+    assert len(calls)==3 and all(x.status=='unavailable' and x.miles is None for x in results)
+    failed=False
+    clock[0]+=timedelta(minutes=5)
+    p['roster'][0]['kmTotal']=1200
+    fresh=await cache.report(first,'Driver_One')
+    assert fresh.status=='fresh' and fresh.miles==1200*KM_TO_MILES
+
+
+@pytest.mark.asyncio
+async def test_report_rejects_malformed_input_before_fetch():
+    async def fetch():raise AssertionError('Unexpected network call')
+    cache=h._PublicReportCache(fetch=fetch)
+    for identity,handle in [(None,'Driver'),('invalid','Driver'),('12345678-1234-5678-1234-567812345678','https://evil.com')]:
+        assert (await cache.report(identity,handle)).status=='unavailable'
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('response_type',['valid','malformed','too_large','redirect','timeout','5xx'])
+async def test_report_network_fixed_bounded_no_private_inputs(monkeypatch,response_type):
+    import aiohttp, json, asyncio
+    calls=[]
+    class Response:
+        status=503 if response_type=='5xx' else 302 if response_type=='redirect' else 200
+        content_type='application/json'
+        async def __aenter__(self):
+            if response_type=='timeout':raise asyncio.TimeoutError()
+            return self
+        async def __aexit__(self,*unused):pass
+        @property
+        def content(self):return self
+        async def iter_chunked(self,unused):
+            if response_type=='malformed':yield b'{{'
+            elif response_type=='too_large':yield b'x'*1_048_577
+            else:yield json.dumps(report_fixture()).encode()
+    class Session:
+        def __init__(self,**kw):
+            assert isinstance(kw['cookie_jar'],aiohttp.DummyCookieJar)
+            assert kw['timeout'].total==12
+        async def __aenter__(self):return self
+        async def __aexit__(self,*unused):pass
+        def get(self,url,**kw):
+            calls.append((url,kw));return Response()
+    monkeypatch.setattr(aiohttp,'ClientSession',Session)
+    cache=h._PublicReportCache(fetch=h._read_report_payload)
+    first=report_fixture()['roster'][0]['driver']['id']
+    result=await cache.report(first,'Driver_One')
+    assert result.status==('fresh' if response_type=='valid' else 'unavailable')
+    assert len(calls)==1 and calls[0][0]==h.PUBLIC_COMPANY_URL
+    assert calls[0][1]['allow_redirects'] is False
+    assert set(calls[0][1]['headers'])=={'Accept','User-Agent'}
+    assert first not in str(calls) and 'Driver_One' not in str(calls)
