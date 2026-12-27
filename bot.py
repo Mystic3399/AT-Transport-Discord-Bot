@@ -671,8 +671,8 @@ async def refresh_unified_registration(discord_user_id):
                 details += f" (ID {account['account_id']})"
             embed.add_field(name=f"{label} — {account['status']}", value=details or "No account linked", inline=False)
         if view.get("haulmp_requested"):
-            embed.add_field(name="HaulMP — verified" if view.get("haulmp_verified") else "HaulMP — review pending",
-                value="Identity reviewed; tracking scope separately checked." if view.get("haulmp_verified") else "Selected. No confirmed mileage connection yet.",inline=False)
+            embed.add_field(name="HaulMP — verified" if view.get("haulmp_verified") else "HaulMP — ownership pending",
+                value="Identity reviewed; tracking scope separately checked." if view.get("haulmp_verified") else "A&T public roster membership found. No confirmed mileage connection yet.",inline=False)
         embed.set_footer(text="Linked records your chosen provider account. Verified requires ownership evidence. Mileage is processed separately.")
         message_id = session.get("verification_message_id")
         message = None
@@ -687,7 +687,7 @@ async def refresh_unified_registration(discord_user_id):
             async with db_pool.acquire() as conn:
                 await conn.execute("UPDATE unified_registration_sessions SET verification_message_id=$2 WHERE discord_user_id=$1", discord_user_id, message.id)
         else:
-            await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            await message.edit(embed=embed, attachments=[], allowed_mentions=discord.AllowedMentions.none())
             await onboarding_flow.advance(db_pool,channel,discord_user_id,view)
 
 
@@ -9381,6 +9381,9 @@ async def register_driver(ctx):
     # PRIVATE WELCOME MESSAGE
     # ------------------------------------------
 
+    # Standalone Recruitment Team banner comes before the first embed.
+    await onboarding_flow.send_recruitment_banner_once(db_pool,verification_channel,member.id)
+
     embed = discord.Embed(
         title="🚛 A&T TRANSPORT LTD — UNIFIED DRIVER REGISTRATION",
         description=(
@@ -9602,9 +9605,23 @@ async def select_haulmp_onboarding(ctx,haulmp_id:str=None):
         await ctx.reply("Use this in your own private /register channel.",mention_author=False);return
     if not await accepted_application_onboarding.permitted(ctx):
         await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False);return
-    if not await provider_cards.request_haulmp(db_pool,ctx.author.id,ctx.channel.id,haulmp_id):
-        await ctx.reply("Verify Steam first. Use your exact HaulMP account ID, username or official forum profile URL if known.",mention_author=False);return
-    await ctx.reply("HaulMP selected for independent review. This does not verify identity, award mileage or grant roles; your private room stays open. Follow the next step.",mention_author=False)
+    from haulmp_public_roster import lookup_membership
+    if not haulmp_id:
+        await ctx.reply("Enter your exact HaulMP username: `!haulmp YOUR_USERNAME` (or your official forum profile URL). I will check A&T roster membership. You can also use `!skip`. No selection has been recorded yet.",mention_author=False);return
+    _,handle=haulmp_link_review.pending_input(haulmp_id)
+    if not handle:
+        await ctx.reply("Use `!haulmp YOUR_USERNAME` or the exact official HaulMP forum profile URL. Use your account handle, not your displayed driver name.",mention_author=False);return
+    view=await registration.state(db_pool,ctx.author.id)
+    if view.get('steam_status')!='Verified':
+        await ctx.reply("Verify Steam first with `!linksteam`.",mention_author=False);return
+    match=await lookup_membership(handle)
+    if match.status=='not_found':
+        await ctx.reply("HaulMP username not found on the current A&T roster. Check the exact username or join A&T in HaulMP, then try again. You remain on this step; `!skip` is available.",mention_author=False);return
+    if match.status!='found':
+        await ctx.reply("HaulMP roster check is unavailable right now. No selection has been recorded. Retry later or use `!skip`.",mention_author=False);return
+    if not await provider_cards.request_haulmp(db_pool,ctx.author.id,ctx.channel.id,match):
+        await ctx.reply("Could not record the roster match. Check your own registration room and verified Steam identity, then retry.",mention_author=False);return
+    await ctx.reply("A&T HaulMP roster membership found. Account ownership verification is still pending until a supported automatic identity API is available. This does not verify identity, award mileage or grant roles; follow the next step if another provider is verified.",mention_author=False)
     await refresh_unified_registration(ctx.author.id)
 
 
@@ -11079,7 +11096,7 @@ async def confirm_verification(
                 mention_author=False,
             )
             return
-        await onboarding_flow.send(ctx.channel,onboarding_flow.completion())
+        await onboarding_flow.send_completion_once(db_pool,ctx.channel,ctx.author.id)
         await asyncio.sleep(30)
         # Recheck after the grace period: cancellation/suspension or a different
         # registration channel must not cause deletion of the wrong channel.

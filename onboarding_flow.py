@@ -7,12 +7,18 @@ import discord
 import onboarding_sequence
 
 LOGO=Path(__file__).resolve().parent/'assets/tachograph/company-logo.webp'
+ART=Path(__file__).resolve().parent/'assets/onboarding'
+RECRUITMENT_BANNER='recruitment-team.png'
+WELCOME_BANNER='welcome-driver.png'
 SCHEMA='''
 CREATE TABLE IF NOT EXISTS driver_onboarding_flow (
     discord_user_id BIGINT NOT NULL, channel_id BIGINT NOT NULL,
     welcome_message_id BIGINT, phase INTEGER NOT NULL DEFAULT 0,
     last_failure_key TEXT, PRIMARY KEY(discord_user_id,channel_id)
 );
+ALTER TABLE driver_onboarding_flow ADD COLUMN IF NOT EXISTS recruitment_banner_message_id BIGINT;
+ALTER TABLE driver_onboarding_flow ADD COLUMN IF NOT EXISTS welcome_banner_message_id BIGINT;
+ALTER TABLE driver_onboarding_flow ADD COLUMN IF NOT EXISTS completion_message_id BIGINT;
 '''
 
 
@@ -34,15 +40,72 @@ def logo_png():
 
 
 async def send(channel,embed,visual=None,**kwargs):
-    embed.set_thumbnail(url='attachment://at-onboarding.png')
-    logo=discord.File(BytesIO(logo_png()),filename='at-onboarding.png')
+    # The brand artwork is only sent at the beginning/end. A stage guide,
+    # when present, occupies the full-width image; never attach a logo-only
+    # image or inject a thumbnail into intermediate messages.
     if visual:
-        path=Path(__file__).resolve().parent/'assets/onboarding'/f'{visual}.png'
+        path=ART/f'{visual}.png'
         if path.is_file():
             embed.set_image(url='attachment://'+path.name)
-            return await channel.send(embed=embed,files=[logo,discord.File(path,filename=path.name)],
+            return await channel.send(embed=embed,file=discord.File(path,filename=path.name),
                 allowed_mentions=discord.AllowedMentions.none(),**kwargs)
-    return await channel.send(embed=embed,file=logo,allowed_mentions=discord.AllowedMentions.none(),**kwargs)
+    return await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none(),**kwargs)
+
+
+async def _post_banner_once(pool,channel,user_id,*,opening):
+    """One standalone banner per registration channel with durable IDs.
+
+    Commit the banner before sending an embed, so an embed failure cannot
+    roll back the banner marker. Discord's deterministic enforced nonce also
+    deduplicates a retry when its successful response was lost.
+    """
+    column='recruitment_banner_message_id' if opening else 'welcome_banner_message_id'
+    completed_column='welcome_message_id' if opening else 'completion_message_id'
+    filename=RECRUITMENT_BANNER if opening else WELCOME_BANNER
+    path=ART/filename
+    if not path.is_file():
+        # Banner delivery is presentation-only and must not interrupt
+        # registration/role handoff if an asset or upload is unavailable.
+        print(f"ONBOARDING BANNER ASSET UNAVAILABLE type={'recruitment' if opening else 'welcome'}",flush=True)
+        return False
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute('INSERT INTO driver_onboarding_flow(discord_user_id,channel_id) VALUES($1,$2) ON CONFLICT DO NOTHING',user_id,channel.id)
+            saved=await conn.fetchrow(f'SELECT {column},{completed_column} FROM driver_onboarding_flow WHERE discord_user_id=$1 AND channel_id=$2 FOR UPDATE',user_id,channel.id)
+            if saved[column] or saved[completed_column]:
+                return False
+            try:
+                message=await channel.send(file=discord.File(path,filename=filename),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                    nonce=f"{'r' if opening else 'w'}{channel.id}")
+            except (discord.HTTPException,OSError) as error:
+                # An image upload can never block Steam/account instructions
+                # or the acknowledgment of an already-successful role handoff.
+                print(f"ONBOARDING BANNER DELIVERY UNAVAILABLE type={'recruitment' if opening else 'welcome'} error={type(error).__name__}",flush=True)
+                return False
+            await conn.execute(f'UPDATE driver_onboarding_flow SET {column}=$3 WHERE discord_user_id=$1 AND channel_id=$2',
+                user_id,channel.id,message.id)
+            return True
+
+
+async def send_recruitment_banner_once(pool,channel,user_id):
+    """Opening banner before either the unified or the legacy first embed."""
+    return await _post_banner_once(pool,channel,user_id,opening=True)
+
+
+async def send_completion_once(pool,channel,user_id):
+    """Caller must have completed the successful applicant role handoff."""
+    await _post_banner_once(pool,channel,user_id,opening=False)
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute('INSERT INTO driver_onboarding_flow(discord_user_id,channel_id) VALUES($1,$2) ON CONFLICT DO NOTHING',user_id,channel.id)
+            saved=await conn.fetchrow('SELECT completion_message_id FROM driver_onboarding_flow WHERE discord_user_id=$1 AND channel_id=$2 FOR UPDATE',user_id,channel.id)
+            if saved['completion_message_id']:
+                return False
+            message=await send(channel,completion(),nonce=f'c{channel.id}')
+            await conn.execute('UPDATE driver_onboarding_flow SET completion_message_id=$3 WHERE discord_user_id=$1 AND channel_id=$2',
+                user_id,channel.id,message.id)
+            return True
 
 
 def steam_signin(url):
@@ -84,15 +147,15 @@ def sequence_instruction(view):
     if step==4:
         return panel('🌐 STEP 4 OF 6 • HaulMP (optional)',
             '**1.** Sign in to your own HaulMP account and join A&T.\n'
-            '**2.** Type `!haulmp` or `!haulmp YOUR_HAULMP_ACCOUNT_ID` if known. You can also submit your HaulMP username or https://forum.haulmp.com/u/USERNAME as a private review hint.\n'
-            '**3.** Management must independently verify ownership and membership. Ask staff here if unsure.\n\n'
+            '**2.** Type `!haulmp` for the prompt, then `!haulmp YOUR_USERNAME` (or your official HaulMP forum profile URL).\n'
+            '**3.** The bot checks your exact username against the public A&T roster. Ownership verification remains pending until a supported identity API is available.\n\n'
             'A username or forum link alone cannot verify identity or award mileage. Do not use HaulMP? Type `!skip`.')
     labels={'trucksbook':'TrucksBook','trucky':'Trucky','haulmp':'HaulMP'}
     rows=[]
     for provider in onboarding_sequence.ORDER:
         status=view.get('accounts',{}).get(provider,{}).get('status','Not linked')
         if provider=='haulmp':
-            status='Verified' if view.get('haulmp_verified') else 'Review pending' if view.get('haulmp_requested') else status
+            status='Verified' if view.get('haulmp_verified') else 'Membership found — ownership pending' if view.get('haulmp_requested') else status
         if provider in view.get('skipped_sources',()) and status.lower()=='not linked':status='Skipped'
         rows.append(f'**{labels[provider]}:** {status}')
     details='\n'.join(rows)+'\n\n'
@@ -146,6 +209,7 @@ def completion():
 
 
 async def advance(pool,channel,user_id,view):
+    await send_recruitment_banner_once(pool,channel,user_id)
     step=stage(view)
     seq=view.get('onboarding_sequence')
     phase=(25 if step==5 and onboarding_sequence.can_reserve_number(view) else step+10) if seq else step

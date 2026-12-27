@@ -59,3 +59,55 @@ def test_haulmp_only_verified_member_does_not_claim_prejoin_or_lifetime_as_at_mi
     assert [j['id'] for j in result['recent_post_join_company_page_records']]==['job-1']
     assert not any(key in result for key in ('real','race','eligible','rank','permanent_achievements'))
     assert h.source_metrics_for_verified_id(snapshot,independently_verified_haulmp_id=None) is None
+
+def membership_fixture():
+    return {'company':{'id':h.AT_COMPANY_ID,'slug':'ATransportLtd'},'members':[
+        {'id':'12345678-1234-5678-1234-567812345678','handle':'Driver_One','display_name':'Example'},
+        {'id':'12345678-1234-5678-1234-567812345679','handle':'Driver_Two','display_name':'Example'}]}
+
+def test_exact_canonical_handle_only():
+    p=membership_fixture()
+    found=h.exact_membership_match(p,'driver_ONE')
+    assert found.status=='found' and found.stable_id==p['members'][0]['id'] and found.handle=='driver_one'
+    assert h.exact_membership_match(p,'Driver').status=='not_found'
+    assert h.exact_membership_match(p,'Example').status=='not_found'
+    assert h.exact_membership_match(p,'invalid name').status=='invalid'
+    assert not hasattr(found,'verified')
+
+@pytest.mark.parametrize('mutation',['duplicate_handle','duplicate_id','missing_handle','missing_id','wrong_company','wrong_slug','empty'])
+def test_membership_fails_closed(mutation):
+    p=membership_fixture()
+    if mutation=='duplicate_handle':p['members'][1]['handle']='DRIVER_ONE'
+    elif mutation=='duplicate_id':p['members'][1]['id']=p['members'][0]['id']
+    elif mutation=='missing_handle':del p['members'][1]['handle']
+    elif mutation=='missing_id':del p['members'][1]['id']
+    elif mutation=='wrong_company':p['company']['id']='other'
+    elif mutation=='wrong_slug':p['company']['slug']='other'
+    else:p['members']=[]
+    assert h.exact_membership_match(p,'Driver_One').status=='unavailable'
+
+@pytest.mark.asyncio
+async def test_live_adapter_uses_one_fixed_public_request_and_no_claim_in_url(monkeypatch):
+    import aiohttp,json
+    class Response:
+        status=200
+        content_type='application/json'
+        async def __aenter__(self):return self
+        async def __aexit__(self,*unused):pass
+        @property
+        def content(self):return self
+        async def iter_chunked(self,unused):
+            yield json.dumps(membership_fixture()).encode()
+    calls=[]
+    class Session:
+        def __init__(self,**kw):assert isinstance(kw['cookie_jar'],aiohttp.DummyCookieJar)
+        async def __aenter__(self):return self
+        async def __aexit__(self,*unused):pass
+        def get(self,url,**kw):calls.append((url,kw));return Response()
+    monkeypatch.setattr(aiohttp,'ClientSession',Session)
+    result=await h.lookup_membership('Driver_One')
+    assert result.status=='found'
+    assert len(calls)==1 and calls[0][0]==h.PUBLIC_VTC_URL
+    assert calls[0][1]['allow_redirects'] is False
+    assert set(calls[0][1]['headers'])=={'Accept','User-Agent'}
+    assert 'Driver_One' not in str(calls)

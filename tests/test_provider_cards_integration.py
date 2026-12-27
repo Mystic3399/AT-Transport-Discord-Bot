@@ -57,14 +57,26 @@ async def test_default_source_and_legacy_flag():
 
 @pytest.mark.asyncio
 async def test_real_haulmp_entry_own_channel_and_pending_no_role():
+    import haulmp_public_roster as roster
+    import haulmp_link_review as review
     ctx=NS(guild=NS(id=1),author=NS(id=42,bot=False),channel=NS(id=9),reply=AsyncMock())
     check=AsyncMock(return_value={'discord_user_id':99});refresh=AsyncMock()
     cmd=actual('select_haulmp_onboarding',dict(GUILD_ID=1,db_pool=DB(),provider_cards=pc,onboarding_sequence=seq,
-           get_verification_by_channel=check,refresh_unified_registration=refresh))
-    with patch.object(registration,'enabled',lambda:True),patch.object(seq,'enabled',lambda:True),patch.object(pc,'request_haulmp',AsyncMock(return_value=True)) as request,patch.object(acceptance,'permitted',AsyncMock(return_value=True)):
-        await cmd(ctx);request.assert_not_called()
+           haulmp_link_review=review,get_verification_by_channel=check,refresh_unified_registration=refresh))
+    match=roster.MembershipMatch('found','12345678-1234-5678-1234-567812345678','example')
+    with patch.object(registration,'enabled',lambda:True),patch.object(seq,'enabled',lambda:True),patch.object(pc,'request_haulmp',AsyncMock(return_value=True)) as request,patch.object(acceptance,'permitted',AsyncMock(return_value=True)),patch.object(registration,'state',AsyncMock(return_value={'steam_status':'Verified'})),patch.object(roster,'lookup_membership',AsyncMock(return_value=match)) as lookup:
+        await cmd(ctx);request.assert_not_called();lookup.assert_not_called()
         check.return_value={'discord_user_id':42}
-        await cmd(ctx,'https://forum.haulmp.com/u/example');request.assert_awaited_once()
+        await cmd(ctx);request.assert_not_called();lookup.assert_not_called();refresh.assert_not_called()
+        assert 'YOUR_USERNAME' in ctx.reply.await_args.args[0]
+        await cmd(ctx,'https://example.com/u/example');lookup.assert_not_called()
+        for status in ('not_found','unavailable'):
+            lookup.return_value=roster.MembershipMatch(status)
+            await cmd(ctx,'example');request.assert_not_called();refresh.assert_not_called()
+            assert ('not found' if status=='not_found' else 'unavailable') in ctx.reply.await_args.args[0]
+        lookup.return_value=match
+        await cmd(ctx,'https://forum.haulmp.com/u/example');request.assert_awaited_once_with(cmd.__globals__['db_pool'],42,9,match)
+        refresh.assert_awaited_once_with(42)
     assert 'does not verify identity' in ctx.reply.await_args.args[0]
 
 def view(verified=True,number=None):
@@ -145,3 +157,33 @@ async def test_explicit_finish_role_order_and_idempotent_retry():
         assert order==['add','remove']
         assert await roles.complete_onboarding_handoff(ctx,db,guild.id,reg)
         assert order==['add','remove']
+
+@pytest.mark.asyncio
+async def test_haulmp_roster_request_requires_found_result_and_preserves_reviewed_identity():
+    from haulmp_public_roster import MembershipMatch
+    class Context:
+        def __init__(self,obj):self.obj=obj
+        async def __aenter__(self):return self.obj
+        async def __aexit__(self,*args):return False
+    conn=NS(fetchrow=AsyncMock(return_value={'status':'pending','verification_channel_id':9}),
+            fetchval=AsyncMock(side_effect=[True,False]),execute=AsyncMock())
+    conn.transaction=lambda:Context(None)
+    db=NS(acquire=lambda:Context(conn))
+    for candidate in (None,'example',MembershipMatch('unavailable'),MembershipMatch('not_found')):
+        assert not await pc.request_haulmp(db,42,9,candidate)
+    conn.fetchrow.assert_not_called();conn.execute.assert_not_called()
+    stable='12345678-1234-5678-1234-567812345678'
+    assert await pc.request_haulmp(db,42,9,MembershipMatch('found',stable,'example'))
+    assert conn.execute.await_args.args[1:]==(42,9,stable,'example')
+    assert 'roster_membership_checked_at' in conn.execute.await_args.args[0]
+    conn.execute.reset_mock();conn.fetchval.side_effect=[True,True]
+    assert not await pc.request_haulmp(db,42,9,MembershipMatch('found',stable,'example'))
+    conn.execute.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_old_bare_intent_cannot_advance_sequence_after_fix():
+    conn=NS(fetchval=AsyncMock(side_effect=[True,False]))
+    assert not await pc.haulmp_requested(conn,42)
+    assert 'roster_membership_checked_at IS NOT NULL' in conn.fetchval.await_args.args[0]
+    v=view(True,17);v['skipped_sources']=('trucky',);v['haulmp_requested']=False
+    assert seq.stage(v)==4 and not seq.can_confirm(v)

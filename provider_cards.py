@@ -16,30 +16,37 @@ SCHEMA="""CREATE TABLE IF NOT EXISTS driver_haulmp_intent (
 );
 ALTER TABLE driver_haulmp_intent ADD COLUMN IF NOT EXISTS requested_haulmp_id TEXT;
 ALTER TABLE driver_haulmp_intent ADD COLUMN IF NOT EXISTS requested_haulmp_handle TEXT;
+ALTER TABLE driver_haulmp_intent ADD COLUMN IF NOT EXISTS roster_membership_checked_at TIMESTAMPTZ;
 """
 def enabled(env=None):
     return (os.environ if env is None else env).get('AT_PROVIDER_CARDS_ENABLED')=='YES'
 
-async def request_haulmp(pool,user,channel,haulmp_id=None):
-    from haulmp_link_review import pending_input
-    stable,handle=pending_input(haulmp_id)
-    if haulmp_id is not None and not (stable or handle):return False
+async def request_haulmp(pool,user,channel,membership):
+    from haulmp_public_roster import MembershipMatch
+    # Never record bare requests or self-claimed stable IDs. The read-only
+    # roster lookup is a membership finding only, not an ownership assertion.
+    if not isinstance(membership,MembershipMatch) or membership.status!='found' or not membership.stable_id or not membership.handle:return False
     async with pool.acquire() as conn:
         async with conn.transaction():
             session=await conn.fetchrow("SELECT status,verification_channel_id FROM unified_registration_sessions WHERE discord_user_id=$1 FOR UPDATE",user)
             if not session or session['status']=='cancelled' or session['verification_channel_id']!=channel:return False
             if not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM unified_steam_links WHERE discord_user_id=$1 AND verified_at IS NOT NULL)",user):return False
-            await conn.execute("""INSERT INTO driver_haulmp_intent(discord_user_id,verification_channel_id,requested_haulmp_id,requested_haulmp_handle)
-              VALUES($1,$2,$3,$4) ON CONFLICT(discord_user_id) DO UPDATE SET verification_channel_id=EXCLUDED.verification_channel_id,
-              requested_haulmp_id=COALESCE(EXCLUDED.requested_haulmp_id,driver_haulmp_intent.requested_haulmp_id),
-              requested_haulmp_handle=COALESCE(EXCLUDED.requested_haulmp_handle,driver_haulmp_intent.requested_haulmp_handle),requested_at=NOW()""",user,channel,stable,handle)
+            # Never overwrite an independently reviewed account with a public
+            # username claim; public membership is not ownership proof.
+            if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM driver_haulmp_staff_review WHERE discord_user_id=$1 AND haulmp_id<>$2)",user,membership.stable_id):return False
+            await conn.execute("""INSERT INTO driver_haulmp_intent(discord_user_id,verification_channel_id,requested_haulmp_id,requested_haulmp_handle,roster_membership_checked_at)
+              VALUES($1,$2,$3,$4,NOW()) ON CONFLICT(discord_user_id) DO UPDATE SET verification_channel_id=EXCLUDED.verification_channel_id,
+              requested_haulmp_id=EXCLUDED.requested_haulmp_id,requested_haulmp_handle=EXCLUDED.requested_haulmp_handle,
+              roster_membership_checked_at=NOW(),requested_at=NOW()""",user,channel,membership.stable_id,membership.handle)
     return True
 
 async def haulmp_requested(conn,user):
     if not await conn.fetchval("SELECT to_regclass('driver_haulmp_intent')"):return False
     return bool(await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM driver_haulmp_intent h
       JOIN unified_registration_sessions s USING(discord_user_id) WHERE h.discord_user_id=$1 AND s.status<>'cancelled'
-      AND h.verification_channel_id=s.verification_channel_id)""",user))
+      AND h.verification_channel_id=s.verification_channel_id
+      AND (h.roster_membership_checked_at IS NOT NULL OR EXISTS(SELECT 1 FROM driver_haulmp_staff_review v
+          WHERE v.discord_user_id=h.discord_user_id AND v.haulmp_id=h.requested_haulmp_id)))""",user))
 
 async def accounts(conn,user):
     # Evidence gates match the verified ownership model rather than a cosmetic tick.

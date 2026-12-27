@@ -26,7 +26,7 @@ class RegistrationConfirmationTests(unittest.IsolatedAsyncioTestCase):
         channel=SimpleNamespace(id=22,delete=AsyncMock(side_effect=delete_error))
         ctx=SimpleNamespace(guild=SimpleNamespace(id=1),author=SimpleNamespace(id=11,bot=False),channel=channel,reply=AsyncMock())
         ns=dict(GUILD_ID=1,db_pool=object(),discord=discord,asyncio=SimpleNamespace(sleep=AsyncMock()),
-                onboarding_flow=SimpleNamespace(send=AsyncMock(),completion=lambda:'completion-panel'),
+                onboarding_flow=SimpleNamespace(send=AsyncMock(),completion=lambda:'completion-panel',send_completion_once=AsyncMock()),
                 get_verification_by_channel=AsyncMock(return_value={'discord_user_id':owner}),
                 refresh_unified_registration=AsyncMock(),audit_registration_account=AsyncMock(),
                 driver_number_roles=SimpleNamespace(complete_onboarding_handoff=AsyncMock(return_value=True)),print=lambda *a,**k:None)
@@ -44,7 +44,14 @@ class RegistrationConfirmationTests(unittest.IsolatedAsyncioTestCase):
         finish.assert_awaited_once()
         ns['asyncio'].sleep.assert_awaited_once_with(30)
         ctx.channel.delete.assert_awaited_once()
-        ns['onboarding_flow'].send.assert_awaited_once_with(ctx.channel,'completion-panel')
+        ns['onboarding_flow'].send_completion_once.assert_awaited_once_with(ns['db_pool'],ctx.channel,ctx.author.id)
+
+    async def test_failed_role_handoff_never_sends_success_welcome(self):
+        ctx,ns,_=self.command()
+        ns['driver_number_roles'].complete_onboarding_handoff.return_value=False
+        await self.run_command(ctx,ns)
+        ns['onboarding_flow'].send_completion_once.assert_not_awaited()
+        ctx.channel.delete.assert_not_awaited()
 
     async def test_other_member_cannot_confirm(self):
         ctx,ns,_=self.command(owner=99)

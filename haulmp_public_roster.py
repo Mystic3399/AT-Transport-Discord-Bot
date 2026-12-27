@@ -141,3 +141,62 @@ async def fetch_public_company_snapshot(*,expected_company_id):
                 parts.append(chunk)
             payload=json.loads(b''.join(parts))
     return parse_public_company(payload,expected_company_id=expected_company_id),datetime.now(timezone.utc)
+
+# Public membership checks are separate from account ownership and mileage.
+# This company pin was observed identically in both A&T public endpoints.
+PUBLIC_VTC_URL='https://vtc.haulmp.com/api/public/vtcs/ATransportLtd'
+AT_COMPANY_ID='cf343b68-14c9-4e1f-838e-ac683c705b5e'
+
+@dataclass(frozen=True)
+class MembershipMatch:
+    status:str
+    stable_id:str|None=None
+    handle:str|None=None
+
+def exact_membership_match(payload,handle,*,expected_company_id=AT_COMPANY_ID):
+    """Only canonical public handles, never display names or ownership proof."""
+    import re
+    from uuid import UUID
+    if not isinstance(handle,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,40}',handle):
+        return MembershipMatch('invalid')
+    if not isinstance(payload,dict) or not isinstance(payload.get('company'),dict):
+        return MembershipMatch('unavailable')
+    company=payload['company']
+    if company.get('id')!=expected_company_id or str(company.get('slug','')).casefold()!=COMPANY_SLUG.casefold():
+        return MembershipMatch('unavailable')
+    rows=payload.get('members')
+    if not isinstance(rows,list) or not rows or len(rows)>5000:
+        return MembershipMatch('unavailable')
+    handles={}; ids=set()
+    for row in rows:
+        if not isinstance(row,dict):return MembershipMatch('unavailable')
+        name=row.get('handle');stable=row.get('id')
+        if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,40}',name):
+            return MembershipMatch('unavailable')
+        try:
+            if not isinstance(stable,str) or str(UUID(stable)).casefold()!=stable.casefold():return MembershipMatch('unavailable')
+        except (ValueError,TypeError,AttributeError):return MembershipMatch('unavailable')
+        key=name.casefold()
+        if stable.casefold() in ids or key in handles:return MembershipMatch('unavailable')
+        ids.add(stable.casefold());handles[key]=(stable,key)
+    if handle.casefold() not in handles:return MembershipMatch('not_found')
+    stable,canonical=handles[handle.casefold()]
+    return MembershipMatch('found',stable,canonical)
+
+async def lookup_membership(handle):
+    """One bounded no-credential public API GET; never send the claimed name."""
+    import aiohttp,json,asyncio
+    timeout=aiohttp.ClientTimeout(total=12)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout,cookie_jar=aiohttp.DummyCookieJar()) as session:
+            async with session.get(PUBLIC_VTC_URL,headers={'Accept':'application/json','User-Agent':'A&T Transport Discord membership check'},allow_redirects=False) as response:
+                if response.status!=200 or response.content_type!='application/json':return MembershipMatch('unavailable')
+                parts=[];total=0
+                async for chunk in response.content.iter_chunked(65536):
+                    total+=len(chunk)
+                    if total>1_048_576:return MembershipMatch('unavailable')
+                    parts.append(chunk)
+                payload=json.loads(b''.join(parts))
+        return exact_membership_match(payload,handle)
+    except (aiohttp.ClientError,asyncio.TimeoutError,ValueError,TypeError):
+        return MembershipMatch('unavailable')
