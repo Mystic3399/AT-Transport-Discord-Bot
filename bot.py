@@ -3646,6 +3646,16 @@ async def ingest_trucky_company_jobs():
                     await report_selected_drivers(db_pool, guild)
                 except Exception as error:
                     print(f"SELECTED MILEAGE AUDIT RETRY: {type(error).__name__}",flush=True)
+            if guild is not None and os.getenv("AT_V2_OWNER_HISTORICAL_CORRECTION_APPROVED"):
+                try:
+                    import historical_tacho_correction_v1 as historical_correction
+                    if not getattr(historical_correction,"completed_this_process",False):
+                        result=await historical_correction.apply_exact(db_pool,guild,os.getenv("AT_V2_OWNER_HISTORICAL_CORRECTION_APPROVED"))
+                        print("TACHO HISTORICAL CORRECTION "+json.dumps(result,sort_keys=True),flush=True)
+                        historical_correction.completed_this_process=True
+                except Exception as error:
+                    reason=str(error)[:180] if type(error) is ValueError else type(error).__name__
+                    print(f"TACHO HISTORICAL CORRECTION ABORTED: {reason}",flush=True)
             if guild is not None and linked_credits['status'] == 'linked_history_processed':
                 await reconcile_linked_trucky_career_records(guild)
                 await deliver_automatic_linked_progression(guild)
