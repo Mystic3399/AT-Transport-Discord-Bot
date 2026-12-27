@@ -31,6 +31,8 @@ async def request_haulmp(pool,user,channel,membership):
             session=await conn.fetchrow("SELECT status,verification_channel_id FROM unified_registration_sessions WHERE discord_user_id=$1 FOR UPDATE",user)
             if not session or session['status']=='cancelled' or session['verification_channel_id']!=channel:return False
             if not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM unified_steam_links WHERE discord_user_id=$1 AND verified_at IS NOT NULL)",user):return False
+            import onboarding_sequence
+            if not await onboarding_sequence.locked_provider_stage_allowed(conn,user,channel,'haulmp'):return False
             # Never overwrite an independently reviewed account with a public
             # username claim; public membership is not ownership proof.
             if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM driver_haulmp_staff_review WHERE discord_user_id=$1 AND haulmp_id<>$2)",user,membership.stable_id):return False

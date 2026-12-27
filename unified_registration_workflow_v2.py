@@ -72,6 +72,8 @@ async def state(pool, user_id):
             haulmp_selected=False
             haulmp_verified=False
             skipped=()
+            selection_enabled=onboarding_sequence.selection_enabled()
+            selected=None
             verified_sources=()
             number=None
             if sequence:
@@ -81,6 +83,8 @@ async def state(pool, user_id):
                 haulmp_selected=await haulmp_requested(conn,user_id)
                 haulmp_verified=bool(haulmp_selected and session and await confirmable(conn,user_id,session['verification_channel_id']))
                 skipped=await onboarding_sequence.choices(conn,user_id,session['verification_channel_id']) if session else ()
+                if selection_enabled and session:
+                    selected=await onboarding_sequence.selection(conn,user_id,session['verification_channel_id'])
                 strict=await strict_accounts(conn,user_id)
                 verified_sources=tuple(p for p in ('trucksbook','trucky') if strict[p]['status']=='Verified')
                 number=assigned_number(user_id)
@@ -95,7 +99,9 @@ async def state(pool, user_id):
         link = next((r for r in links if r['provider'] == provider), None)
         claim = next((r for r in claims if r['provider'] == provider), None)
         source = link or claim
-        accounts[provider] = dict(status=account_status(link, claim, provider),
+        status=account_status(link,claim,provider)
+        if sequence and status=='Verified' and provider not in verified_sources:status='Linked'
+        accounts[provider] = dict(status=status,
             account_id=source['provider_account_id'] if source else None,
             display_name=source['provider_display_name'] if source else None)
     # Retain previously linked accounts even when older rows have no numeric ID.
@@ -113,10 +119,11 @@ async def state(pool, user_id):
                 steam_status='Verified' if steam_verified else 'Pending' if steam_pending else 'Not Linked',
                 accounts=accounts, ready=ready,haulmp_requested=haulmp_selected,haulmp_verified=haulmp_verified,
                 onboarding_sequence=sequence,skipped_sources=skipped,verified_sources=verified_sources,
-                assigned_driver_number=number)
+                assigned_driver_number=number,
+                **({'selected_sources':selected} if selection_enabled else {}))
 
 
-async def link_supported_account(pool, user_id, provider, account_id, canonical_name):
+async def link_supported_account(pool, user_id, provider, account_id, canonical_name, *, channel_id=None):
     """Provider existence/membership lookup allows Linked, not ownership Verified.
 
     Caller must use the existing provider lookup, never a supplied display name.
@@ -132,9 +139,13 @@ async def link_supported_account(pool, user_id, provider, account_id, canonical_
         async with conn.transaction():
             from unified_driver_profiles import lock_active_registration
             await lock_active_registration(conn, user_id)
-            session = await conn.fetchrow('SELECT status FROM unified_registration_sessions WHERE discord_user_id=$1 FOR UPDATE', user_id)
+            session = await conn.fetchrow('SELECT status,verification_channel_id FROM unified_registration_sessions WHERE discord_user_id=$1 FOR UPDATE', user_id)
             if not session or session['status'] == 'cancelled':
                 raise ValueError('Start /register first')
+            import onboarding_sequence
+            if onboarding_sequence.selection_enabled():
+                if channel_id is None or session['verification_channel_id']!=channel_id or not await onboarding_sequence.locked_provider_stage_allowed(conn,user_id,channel_id,provider):
+                    raise ValueError('This provider step is no longer current. Use !providers and follow the latest numbered step.')
             if not await conn.fetchval('SELECT EXISTS(SELECT 1 FROM unified_steam_links WHERE discord_user_id=$1 AND verified_at IS NOT NULL)', user_id):
                 raise ValueError('Verify Steam first using !linksteam')
             link = await conn.fetchrow('SELECT provider_account_id FROM unified_provider_links WHERE discord_user_id=$1 AND provider=$2 FOR UPDATE', user_id, provider)
@@ -175,6 +186,25 @@ async def complete_if_ready(pool, user_id, channel_id=None):
             links = await conn.fetch('SELECT provider FROM unified_provider_links WHERE discord_user_id=$1 FOR UPDATE', user_id)
             if not steam or steam['verified_at'] is None:
                 return False
+            # Recheck the durable choices inside the same session lock that
+            # serialises edits. A stale !finishlinking view must not mark the
+            # room completed while a newly selected provider is unresolved.
+            import onboarding_sequence
+            if channel_id is not None and onboarding_sequence.selection_enabled():
+                from provider_cards import accounts as strict_accounts,haulmp_requested
+                from haulmp_link_review import confirmable
+                from driver_number_integration import assigned_number
+                strict=await strict_accounts(conn,user_id)
+                actual={p:{'status': 'Linked' if a['status']=='Linked — verification pending' else a['status']}
+                        for p,a in strict.items() if p in onboarding_sequence.ORDER[:2]}
+                gate={'steam_status':'Verified','accounts':actual,
+                      'selected_sources':await onboarding_sequence.selection(conn,user_id,channel_id),
+                      'skipped_sources':await onboarding_sequence.choices(conn,user_id,channel_id),
+                      'verified_sources':tuple(p for p in onboarding_sequence.ORDER[:2] if strict[p]['status']=='Verified'),
+                      'haulmp_requested':await haulmp_requested(conn,user_id),
+                      'haulmp_verified':await confirmable(conn,user_id,channel_id),
+                      'assigned_driver_number':assigned_number(user_id)}
+                if not onboarding_sequence.can_confirm(gate):return False
             if not links:
                 from haulmp_link_review import confirmable
                 if channel_id is None or not await confirmable(conn,user_id,channel_id):
@@ -182,6 +212,8 @@ async def complete_if_ready(pool, user_id, channel_id=None):
             await conn.execute("UPDATE unified_registration_sessions SET status='approved',updated_at=NOW() WHERE discord_user_id=$1 AND status<>'approved'", user_id)
             await conn.execute("UPDATE unified_driver_profiles SET status='active',activated_at=COALESCE(activated_at,NOW()) WHERE discord_user_id=$1 AND status='pending'", user_id)
             if channel_id is not None:
+                if onboarding_sequence.selection_enabled():
+                    await onboarding_sequence.mark_finished(conn,user_id,channel_id)
                 # Applicant confirmation completes only this legacy onboarding row;
                 # preserve account IDs, mileage and historical profile records.
                 await conn.execute("""UPDATE driver_verifications SET status='completed',completed_at=NOW()

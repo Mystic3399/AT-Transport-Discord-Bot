@@ -22,6 +22,7 @@ import race_announcements
 import steam_profile_names
 import onboarding_flow
 import onboarding_sequence
+import onboarding_controls
 import accepted_application_onboarding
 import provider_cards
 import haulmp_link_review
@@ -649,6 +650,10 @@ async def refresh_unified_registration(discord_user_id):
     lock = registration_embed_locks.setdefault(discord_user_id, asyncio.Lock())
     async with lock:
         view = await registration.state(db_pool, discord_user_id)
+        controls_kwargs={}
+        if "selected_sources" in view:
+            import onboarding_controls
+            controls_kwargs["controls"]=onboarding_controls.view_for
         session = view["session"]
         if not session or session["status"] == "cancelled":
             return
@@ -682,13 +687,13 @@ async def refresh_unified_registration(discord_user_id):
             except discord.NotFound:
                 pass
         if message is None:
-            await onboarding_flow.advance(db_pool,channel,discord_user_id,view)
+            await onboarding_flow.advance(db_pool,channel,discord_user_id,view,**controls_kwargs)
             message = await onboarding_flow.send(channel,embed)
             async with db_pool.acquire() as conn:
                 await conn.execute("UPDATE unified_registration_sessions SET verification_message_id=$2 WHERE discord_user_id=$1", discord_user_id, message.id)
         else:
             await message.edit(embed=embed, attachments=[], allowed_mentions=discord.AllowedMentions.none())
-            await onboarding_flow.advance(db_pool,channel,discord_user_id,view)
+            await onboarding_flow.advance(db_pool,channel,discord_user_id,view,**controls_kwargs)
 
 
 async def notify_steam_failure(discord_user_id,reason,event_key):
@@ -727,6 +732,42 @@ async def audit_registration_account(ctx, provider, outcome, account_id=None, di
         print(f'REGISTRATION AUDIT DELIVERY FAILED: {type(error).__name__}', flush=True)
 
 
+async def onboarding_selection_state(ctx):
+    import unified_registration_workflow_v2 as registration
+    if not onboarding_sequence.selection_enabled() or not registration.enabled() or db_pool is None or ctx.guild is None or ctx.guild.id!=GUILD_ID or ctx.author.bot:
+        await ctx.reply("Provider selection is unavailable in this room.",mention_author=False);return None
+    verification=await get_verification_by_channel(ctx.channel.id)
+    if not verification or int(verification['discord_user_id'])!=ctx.author.id:
+        await ctx.reply("Use this in your own private /register room.",mention_author=False);return None
+    if not await accepted_application_onboarding.permitted(ctx):
+        await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False);return None
+    current=await registration.state(db_pool,ctx.author.id)
+    if current.get('steam_status')!='Verified' or not current.get('session') or current['session']['verification_channel_id']!=ctx.channel.id or current['session']['status']=='cancelled':
+        await ctx.reply("Verify Steam in your own active registration room first using `!linksteam`.",mention_author=False);return None
+    return current
+
+
+async def choose_onboarding_sources(ctx,providers):
+    current=await onboarding_selection_state(ctx)
+    if current is None:return
+    if not await onboarding_sequence.select(db_pool,ctx.author.id,ctx.channel.id,providers,current):
+        await ctx.reply("Could not save your platform choices. Use !providers to choose again.",mention_author=False);return
+    ordered=[onboarding_controls.LABELS[p] for p in onboarding_sequence.ORDER if p in providers]
+    await ctx.reply("Platforms selected: "+(", ".join(ordered) if ordered else "None")+". Existing account links and history are retained. Follow the numbered steps; at least one verified provider is required to finish.",mention_author=False)
+    await refresh_unified_registration(ctx.author.id)
+
+
+async def submit_onboarding_provider(ctx,provider,account_id):
+    current=await onboarding_selection_state(ctx)
+    if current is None:return
+    if not onboarding_sequence.provider_stage_allowed(current,provider):
+        await ctx.reply("That step is no longer current. Use !providers or follow the latest numbered step in this room.",mention_author=False);return
+    if provider=='haulmp':
+        await select_haulmp_onboarding.callback(ctx,account_id)
+    else:
+        await link_registration_provider(ctx,provider,account_id)
+
+
 async def link_registration_provider(ctx, provider, account_id):
     """Reuse provider lookups; link existence is distinct from ownership proof."""
     import unified_registration_workflow_v2 as registration
@@ -740,7 +781,16 @@ async def link_registration_provider(ctx, provider, account_id):
     if not await accepted_application_onboarding.permitted(ctx):
         await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False)
         return
-    if not account_id or not account_id.isascii() or not account_id.isdecimal() or len(account_id) > 30 or int(account_id) <= 0:
+    import onboarding_sequence
+    if onboarding_sequence.selection_enabled():
+        current=await registration.state(db_pool,ctx.author.id)
+        if not onboarding_sequence.provider_stage_allowed(current,provider):
+            await ctx.reply("Follow the current numbered step. Use !providers to choose or change your tracking platforms.",mention_author=False);return
+    if not account_id:
+        label="TrucksBook" if provider=="trucksbook" else "Trucky"
+        command="!trucksbook" if provider=="trucksbook" else "!trucky"
+        await ctx.reply(f"Enter your {label} numeric account ID after this command:\n```\n{command}\n```\nExample: `{command} 123456`.",mention_author=False);return
+    if not account_id.isascii() or not account_id.isdecimal() or len(account_id) > 30 or int(account_id) <= 0:
         await audit_registration_account(ctx, provider, "invalid_id")
         await ctx.reply(embed=onboarding_flow.panel("⚠️ CHECK YOUR PROFILE NUMBER",
             "Use the **number** from your provider profile URL. Do not enter your username.\n\n"
@@ -762,7 +812,8 @@ async def link_registration_provider(ctx, provider, account_id):
                 await audit_registration_account(ctx, provider, "membership_unavailable", account_id)
                 await ctx.reply("Trucky could not confirm this account's active A&T membership.", mention_author=False)
                 return
-        await registration.link_supported_account(db_pool, ctx.author.id, provider, str(int(account_id)), canonical_name)
+        await registration.link_supported_account(db_pool, ctx.author.id, provider, str(int(account_id)), canonical_name,
+            **({'channel_id':ctx.channel.id} if onboarding_sequence.selection_enabled() else {}))
     except asyncpg.UniqueViolationError:
         await audit_registration_account(ctx, provider, "account_conflict", account_id)
         await ctx.reply('This provider account is already recorded for another driver. Contact management if the link is incorrect.', mention_author=False)
@@ -780,9 +831,16 @@ async def link_registration_provider(ctx, provider, account_id):
         return
     await audit_registration_account(ctx, provider, "linked", account_id, canonical_name)
     label = "TrucksBook" if provider == "trucksbook" else "Trucky"
-    import onboarding_sequence
+    verified=False
+    try:
+        import provider_cards as strict_provider_cards
+        async with db_pool.acquire() as conn:
+            evidence=await strict_provider_cards.accounts(conn,ctx.author.id)
+            verified=evidence[provider]['status']=='Verified' and evidence[provider]['id']==str(int(account_id))
+    except Exception as error:
+        print(f"REGISTRATION STATUS READ FAILED: {type(error).__name__}",flush=True)
     confirmation = discord.Embed(
-        title=f"✅ {label} account linked",
+        title=f"✅ {label} connected (verified)" if verified else f"🔗 {label} linked — ownership pending",
         description=("Check the account details below, then follow the next numbered platform step in this room." if onboarding_sequence.enabled() else
                      "Check the account details below. Run **!confirm** to finish registration "
                      "and close this channel, or link your other tracking account first."),
@@ -791,7 +849,7 @@ async def link_registration_provider(ctx, provider, account_id):
     confirmation.add_field(name="Account", value=discord.utils.escape_markdown(canonical_name), inline=False)
     confirmation.add_field(name="Account ID", value=str(int(account_id)), inline=True)
     confirmation.add_field(name="A&T membership", value="Found by provider lookup", inline=True)
-    confirmation.add_field(name="Account status", value="Linked — ownership is not independently verified by this lookup", inline=False)
+    confirmation.add_field(name="Account status", value="Connected — verified ownership evidence is already recorded" if verified else "Linked — A&T membership found; ownership not independently verified yet", inline=False)
     confirmation.set_footer(text="Existing driver history retained. No mileage or roles awarded. If this is the wrong account, contact management before confirming.")
     await ctx.reply(embed=confirmation, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
     await refresh_unified_registration(ctx.author.id)
@@ -1143,7 +1201,10 @@ async def handle_onboarding_getnumber(message,number_source):
 
 class ATCommandBot(commands.Bot):
     async def setup_hook(self):
-        self.add_dynamic_items(TachographFlip, CareerButton, ProviderCardSelect, ProviderCardHistory)
+        self.add_dynamic_items(TachographFlip, CareerButton, ProviderCardSelect, ProviderCardHistory,
+                               onboarding_controls.ProviderSelect,onboarding_controls.ProviderEntry,onboarding_controls.ProviderNone)
+        onboarding_controls.configure(select_sources=choose_onboarding_sources,submit_provider=submit_onboarding_provider,
+                                     guild_id=GUILD_ID)
         await website_company_bridge.onboarding_startup_probe()
         self.add_view(staff_copyembed.CopyTextView(GUILD_ID))
         try:
@@ -9606,6 +9667,10 @@ async def select_haulmp_onboarding(ctx,haulmp_id:str=None):
     if not await accepted_application_onboarding.permitted(ctx):
         await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False);return
     from haulmp_public_roster import lookup_membership
+    if onboarding_sequence.selection_enabled():
+        current=await registration.state(db_pool,ctx.author.id)
+        if not onboarding_sequence.provider_stage_allowed(current,'haulmp'):
+            await ctx.reply("Follow the current numbered step. Use !providers to choose or change your tracking platforms.",mention_author=False);return
     if not haulmp_id:
         await ctx.reply("Enter your exact HaulMP username: `!haulmp YOUR_USERNAME` (or your official forum profile URL). I will check A&T roster membership. You can also use `!skip`. No selection has been recorded yet.",mention_author=False);return
     _,handle=haulmp_link_review.pending_input(haulmp_id)
@@ -9640,6 +9705,24 @@ async def onboarding_preview(ctx,step:int=1):
         embed.set_image(url='attachment://'+path.name)
         await ctx.reply(embed=embed,file=discord.File(path,filename=path.name),ephemeral=True,mention_author=False)
     else:await ctx.reply(embed=embed,ephemeral=True,mention_author=False)
+
+
+@bot.command(name="providers")
+async def choose_providers_command(ctx,*,platforms:str=None):
+    current=await onboarding_selection_state(ctx)
+    if current is None:return
+    if platforms is not None:
+        values=[p.strip().casefold() for p in platforms.replace(',',' ').split()]
+        if values==['none']:values=[]
+        if any(p not in onboarding_sequence.ORDER for p in values) or len(values)!=len(set(values)):
+            await ctx.reply("Use `!providers trucksbook trucky haulmp` with the platforms you use, or `!providers none`. Existing links are not removed.",mention_author=False);return
+        await choose_onboarding_sources(ctx,values);return
+    defaults=current.get('selected_sources')
+    if defaults is None:defaults=onboarding_sequence.selection_defaults(current)
+    await ctx.reply(embed=onboarding_flow.panel('🧭 CHOOSE YOUR TRACKING PLATFORMS',
+        'Select every platform you use. Existing linked accounts stay connected. The bot follows TrucksBook → Trucky → HaulMP.\n\n'
+        'No menu? Type `!providers trucksbook trucky haulmp` with your choices, or `!providers none`. At least one verified source is required to complete onboarding.'),
+        view=onboarding_controls.selection_view(ctx.author.id,ctx.channel.id,defaults),mention_author=False)
 
 
 @bot.command(name="skip")
@@ -9821,6 +9904,10 @@ async def approve_unified_provider(
             "No mileage was manually awarded.",
             mention_author=False,
         )
+        try:
+            await refresh_unified_registration(applicant_id)
+        except Exception as error:
+            print(f"REGISTRATION STATUS REFRESH FAILED: {type(error).__name__}",flush=True)
         return
     try:
         current_name = await trucky_membership_adapter.verify_member(claim["provider_account_id"])
@@ -10443,7 +10530,21 @@ async def myregistration(ctx):
             if account.get("account_id"):
                 label += " (ID " + str(account["account_id"]) + ")"
             lines.append(label)
-        lines.append("Registration complete" if view["ready"] else "Use /register to continue")
+        if view.get('onboarding_sequence'):
+            import onboarding_sequence as sequence
+            lines.append("HaulMP: "+("Verified" if view.get('haulmp_verified') else "Membership found — ownership pending" if view.get('haulmp_requested') else "Not linked"))
+            if 'selected_sources' in view:
+                selection=view.get('selected_sources')
+                lines.append("Selected platforms: "+("Choose via !providers" if selection is None else ", ".join(selection) or "None"))
+            from driver_number_roles import DRIVER_ROLE_ID
+            if ctx.author.id==ctx.guild.owner_id or DRIVER_ROLE_ID in {r.id for r in ctx.author.roles}:
+                lines.append("Current A&T access: active. You can add accounts via /register.")
+            elif sequence.can_confirm(view):
+                lines.append("Ready for !finishlinking in your private room; Driver role not yet granted.")
+            else:
+                lines.append("Use /register to continue your private setup.")
+        else:
+            lines.append("Registration complete" if view["ready"] else "Use /register to continue")
         await respond("\n".join(lines))
         return
     try:

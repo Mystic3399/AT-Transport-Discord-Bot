@@ -127,27 +127,32 @@ def stage(view):
 
 def sequence_instruction(view):
     step=onboarding_sequence.stage(view)
+    if step==0:
+        return panel('🧭 CHOOSE YOUR TRACKING PLATFORMS',
+            'Choose every platform you use in the menu below. Existing accounts are retained. The bot guides you in order: TrucksBook → Trucky → HaulMP.\n\n'
+            'You may choose none, but at least one independently verified provider is required before final onboarding. To change choices later, type:\n```\n!providers\n```\n'
+            'No devices or roles are changed by this choice.')
     if step==1:
         return panel('🔐 STEP 1 OF 6 • Connect Steam (required)',
-            '**1.** Type `!linksteam` in this room.\n**2.** Open the one-time sign-in link.\n'
+            '**1.** Copy this command into this room:\n```\n!linksteam\n```\n**2.** Open the one-time sign-in link.\n'
             '**3.** Sign in to your own Steam account and return.\n\nThe link expires in 10 minutes. '
             'Do not share it. Steam verification cannot be skipped.')
     if step==2:
         return panel('🚛 STEP 2 OF 6 • TrucksBook (optional)',
             '**1.** Open your own TrucksBook profile.\n**2.** Copy only the number after /profile/ in the URL.\n'
-            '**3.** Type `!trucksbook YOUR_ID` in this room (example: `!trucksbook 123456`).\n\n'
+            '**3.** Tap **Enter TrucksBook ID** if shown, or copy this command and add your number after a space:\n```\n!trucksbook\n```\nUse `!trucksbook YOUR_ID` (example: `!trucksbook 123456`).\n\n'
             'The bot checks your A&T membership. Linking is not ownership verification. '
             'Do not use TrucksBook? Type `!skip`.')
     if step==3:
         return panel('🚚 STEP 3 OF 6 • Trucky (optional)',
             '**1.** Open your own Trucky Hub profile/account.\n**2.** Find your numeric account ID.\n'
-            '**3.** Type `!trucky YOUR_ID` (example: `!trucky 209123`).\n\n'
+            '**3.** Tap **Enter Trucky ID** if shown, or copy this command and add your number after a space:\n```\n!trucky\n```\nUse `!trucky YOUR_ID` (example: `!trucky 209123`).\n\n'
             'The bot checks A&T membership. Independent ownership verification is separate. '
             'Do not use Trucky? Type `!skip`.')
     if step==4:
         return panel('🌐 STEP 4 OF 6 • HaulMP (optional)',
             '**1.** Sign in to your own HaulMP account and join A&T.\n'
-            '**2.** Type `!haulmp` for the prompt, then `!haulmp YOUR_USERNAME` (or your official HaulMP forum profile URL).\n'
+            '**2.** Tap **Enter HaulMP username** if shown, or copy this command and add your exact username or official forum profile URL after a space:\n```\n!haulmp\n```\n'
             '**3.** The bot checks your exact username against the public A&T roster. Ownership verification remains pending until a supported identity API is available.\n\n'
             'A username or forum link alone cannot verify identity or award mileage. Do not use HaulMP? Type `!skip`.')
     labels={'trucksbook':'TrucksBook','trucky':'Trucky','haulmp':'HaulMP'}
@@ -156,17 +161,17 @@ def sequence_instruction(view):
         status=view.get('accounts',{}).get(provider,{}).get('status','Not linked')
         if provider=='haulmp':
             status='Verified' if view.get('haulmp_verified') else 'Membership found — ownership pending' if view.get('haulmp_requested') else status
-        if provider in view.get('skipped_sources',()) and status.lower()=='not linked':status='Skipped'
+        if (provider in view.get('skipped_sources',()) or (view.get('selected_sources') is not None and provider not in view['selected_sources'])) and status.lower()=='not linked':status='Skipped'
         rows.append(f'**{labels[provider]}:** {status}')
     details='\n'.join(rows)+'\n\n'
     if step==5:
         if onboarding_sequence.can_reserve_number(view):
-            details+='Your verified source is ready. Type **`$getnumber`** in this room to reserve your unique driver number. No Driver role is granted yet.'
+            details+='Your verified source is ready. Copy this command to reserve your unique driver number:\n```\n$getnumber\n```\n No Driver role is granted yet.'
         else:
-            details+='At least one independently verified provider is needed before reserving a driver number. Linked or HaulMP review pending is not yet enough. You can add a source here without disconnecting existing accounts.'
+            details+='At least one independently verified provider is needed before reserving a driver number. Linked or HaulMP ownership pending is not yet enough. You can add a source via `!providers` without disconnecting existing accounts.'
         return panel('🔢 STEP 5 OF 6 • Reserve driver number (required)',details)
     details+=f"**Assigned driver number:** {view['assigned_driver_number']:03d}\n\n"
-    details+='Check your accounts, then type **`!finishlinking`**. Only this final command can complete onboarding and grant Driver role. You can add accounts later via /register.'
+    details+='Check your accounts, then copy:\n```\n!finishlinking\n```\nOnly this final command can complete onboarding and grant Driver role. You can add accounts later via /register.'
     return panel('🏁 STEP 6 OF 6 • Finish linking (required)',details)
 
 
@@ -208,11 +213,11 @@ def completion():
         '**This private room closes in 30 seconds.**\nYour saved profile stays with you.', 'success')
 
 
-async def advance(pool,channel,user_id,view):
+async def advance(pool,channel,user_id,view,controls=None):
     await send_recruitment_banner_once(pool,channel,user_id)
     step=stage(view)
     seq=view.get('onboarding_sequence')
-    phase=(25 if step==5 and onboarding_sequence.can_reserve_number(view) else step+10) if seq else step
+    phase=(20 if step==0 else 25 if step==5 and onboarding_sequence.can_reserve_number(view) else step+10) if seq else step
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute('INSERT INTO driver_onboarding_flow(discord_user_id,channel_id) VALUES($1,$2) ON CONFLICT DO NOTHING',user_id,channel.id)
@@ -233,7 +238,13 @@ async def advance(pool,channel,user_id,view):
                 if (saved['phase']==1 and phase>=2) or (saved['phase']==11 and phase>=12):
                     await send(channel,panel('✅ STEAM VERIFIED',
                         '**Your Steam sign-in worked.**\nYou can now link your tracking account below.', 'success'))
-                await send(channel,instruction(view),**({'visual':('steam','trucksbook','trucky','haulmp','getnumber','finishlinking')[step-1]} if seq and not (step==5 and not onboarding_sequence.can_reserve_number(view)) else {}))
+                kwargs={}
+                if seq and step in range(1,7) and not (step==5 and not onboarding_sequence.can_reserve_number(view)):
+                    kwargs['visual']=('steam','trucksbook','trucky','haulmp','getnumber','finishlinking')[step-1]
+                if controls is not None:
+                    ui=controls(user_id,channel.id,view)
+                    if ui is not None:kwargs['view']=ui
+                await send(channel,instruction(view),**kwargs)
                 await conn.execute('UPDATE driver_onboarding_flow SET phase=$3,last_failure_key=NULL WHERE discord_user_id=$1 AND channel_id=$2',user_id,channel.id,phase)
 
 
