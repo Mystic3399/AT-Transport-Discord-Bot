@@ -34,6 +34,8 @@ def _normalized_metadata(metadata):
             'тузла (tuzla)':'тузла', 'нови сад (novi sad)':'нови сад',
             'ниш (niš)':'ниш', 'αθήνα (athens)':'αθήνα',
             'ηράκλειο (heraklion)':'ηράκλειο', 'со́фия (sofia)':'со́фия',
+            'αργοστόλι (argostoli)':'αργοστόλι', 'выборг (vyborg)':'выборг',
+            'patreksfjord':'patreksfjörður',
             'плевен (pleven)':'плевен', 'луга (luga)':'луга',
         },
         'ats': {'newyork':'new york', 'toledooh':'toledo'},

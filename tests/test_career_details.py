@@ -207,3 +207,12 @@ async def test_trucksbook_saved_verified_route_reaches_discord_card_without_cred
         assert c.delivery(dict(legacy,source_history=invalid))['origin']==''
     assert c.delivery(dict(legacy,source_history=[observed],source_payload={'job_metadata':{
         'origin':'Dover','destination':'London'}}))['origin']=='Dover'
+
+
+def test_legacy_source_without_route_merges_exact_enriched_observation():
+    legacy=row(1955,'2026-12-26T23:51:35+00:00',provider='trucksbook')
+    original=dict(account_id='456',distance=1955,unit='mi',stats_type='Real',cargo='Polystyrene Boxes')
+    enriched=dict(original,origin='Lisboa',destination='Hirtshals',game='ETS2')
+    route=c.delivery(dict(legacy,source_history=[original,enriched]))
+    assert (route['origin'],route['destination'],route['game'])==('Lisboa','Hirtshals','ETS2')
+    assert route['miles']==1955
