@@ -3646,18 +3646,6 @@ async def ingest_trucky_company_jobs():
                     await report_selected_drivers(db_pool, guild)
                 except Exception as error:
                     print(f"SELECTED MILEAGE AUDIT RETRY: {type(error).__name__}",flush=True)
-            if guild is not None and os.getenv("AT_V2_COMPANY_VERIFIED_CORRECTION_APPROVED"):
-                try:
-                    import company_verified_pair_correction_v1 as company_correction
-                    if not company_correction.completed_this_process:
-                        result=await company_correction.apply(db_pool,guild,MILEAGE_AUDIT_CHANNEL_IDS,
-                            extract_trucksbook_job_from_embed,trucksbook_author_user_id,audit_source_allowed,
-                            trucksbook_job_with_channel_game,os.getenv("AT_V2_COMPANY_VERIFIED_CORRECTION_APPROVED"))
-                        print("COMPANY VERIFIED CORRECTION "+json.dumps(result,sort_keys=True),flush=True)
-                        company_correction.completed_this_process=True
-                except Exception as error:
-                    reason=str(error)[:180] if type(error) is ValueError else type(error).__name__
-                    print(f"COMPANY VERIFIED CORRECTION ABORTED: {reason}",flush=True)
             if guild is not None and linked_credits['status'] == 'linked_history_processed':
                 await reconcile_linked_trucky_career_records(guild)
                 await deliver_automatic_linked_progression(guild)
