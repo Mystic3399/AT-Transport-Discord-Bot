@@ -4172,6 +4172,17 @@ async def on_message(message):
         return
     if message_guild is None and getattr(message, "webhook_id", None) is None:
         return
+    # Dedicated HaulMP channel: never falls into other provider award paths.
+    if webhook_id is not None and not staging:
+        import haulmp_delivery_observer
+        if haulmp_delivery_observer.channel_enabled(message, GUILD_ID):
+            try:
+                result = await haulmp_delivery_observer.observe(message, GUILD_ID, db_pool)
+                if result == "not_corroborated":
+                    print("HAULMP SOURCE DELIVERY: not_corroborated no_credit=yes", flush=True)
+            except Exception as error:
+                print("HAULMP SOURCE OBSERVER ERROR: %s" % type(error).__name__, flush=True)
+            return
     # Staging observation only: no mileage, roles, or production DB writes.
     # Configure the rotated Trucky webhook ID in TRUCKY_TRACKER_WEBHOOK_ID.
     if message.channel.id == 1541473951899852800:
