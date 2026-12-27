@@ -220,13 +220,17 @@ def render_source(name, source, record):
             fit(d, (829,620,1196,650), 'PUBLIC REPORTED TOTAL' + (' • STALE' if stale else ''), size=23, fill='#FFE09A')
         else:
             _number_box(d, (806,500,1233,587), driven, accent, 67)
-            caption = 'SOURCE MILEAGE ONLY' if driven is not None else 'TRACKING NOT CONNECTED' if record.get('status') == 'Selected — review pending' else 'TRACKING UNAVAILABLE'
+            caption = ('SOURCE MILEAGE ONLY' if driven is not None else 'PUBLIC REPORT UNAVAILABLE' if record.get('haulmp_public_reporting_active')
+                       else 'TRACKING NOT CONNECTED' if record.get('status') == 'Selected — review pending' else 'TRACKING UNAVAILABLE')
             fit(d, (829,620,1196,650), caption, size=23, fill=accent)
         d.rounded_rectangle((1178,795,1512,837), radius=10, fill='#052723')
         _status(d, (1182,796,1508,835), 'Selected — review pending' if public else record.get('status'))
         if public:
             fit(d,(336,895,1270,919),'NOT CREDITED • OWNERSHIP UNVERIFIED • MILEAGE SCOPE UNKNOWN',size=23,fill='#FFE09A')
             fit(d,(336,920,1270,941),('STALE • LAST CHECKED ' if stale else 'LAST CHECKED ')+checked,size=20,fill='#D8FAEF')
+        elif record.get('haulmp_public_reporting_active'):
+            fit(d,(336,895,1270,919),'PUBLIC REPORT NOT AVAILABLE • TRY A FRESH CARD LATER',size=23,fill='#FFE09A')
+            fit(d,(336,920,1270,941),'VERIFIED MILEAGE CREDIT PENDING SECURE LINK',size=20,fill='#D8FAEF')
         else:
             fit(d,(336,895,714,941),'A&T SOURCE CARD',size=29,fill='#D8FAEF')
             fit(d,(725,895,1270,941),'DRIVEN BEYOND HORIZONS',size=34,fill='#E7FDF6')
@@ -266,7 +270,11 @@ def render_master(name, record):
         fit(d, (839,636,1009,652), 'PUBLIC / NOT CREDITED', size=14, min_size=10, fill='#FFE09A')
         fit(d, (839,652,1009,668), 'STALE' if stale else 'SCOPE UNKNOWN', size=14, min_size=10, fill='#FFE09A')
     elif record['connections'].get('HaulMP')=='Selected — review pending':
-        fit(d, (839,596,1009,668), 'NOT CONNECTED', size=24, fill='#83F3B6')
+        if record.get('haulmp_public_reporting_active'):
+            fit(d, (839,598,1009,632), 'PUBLIC REPORT', size=20, fill='#83F3B6')
+            fit(d, (839,632,1009,668), 'UNAVAILABLE', size=20, fill='#83F3B6')
+        else:
+            fit(d, (839,596,1009,668), 'NOT CONNECTED', size=24, fill='#83F3B6')
     else:
         _number_box(d, (839,596,1009,668), None, '#83F3B6', 40)
     for i, label in enumerate(('Steam','Discord','TrucksBook','Trucky','HaulMP','Drivers Hub')):

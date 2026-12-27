@@ -111,3 +111,21 @@ def test_public_report_stale_and_zero_are_explicit_and_invalid_reports_ignored()
         art.render_source('Demo Driver','haulmp',record)
         strings=[str(call.args[2]) for call in fit.call_args_list]
         assert '0' in strings and 'PUBLIC REPORTED TOTAL • STALE' in strings
+
+def test_public_report_enabled_but_unavailable_is_explicit_never_invents_miles():
+    record={'status':'Selected — review pending','haulmp_public_reporting_active':True,
+            'haulmp_public_report':{'status':'unavailable','miles':None,'checked_at':None},'haulmp_miles_driven':123456789}
+    with patch.object(art,'fit', wraps=art.fit) as fit:
+        with Image.open(art.render_source('Demo Driver','haulmp',record)) as img:
+            assert img.size==(1584,993)
+        text=[str(call.args[2]) for call in fit.call_args_list]
+        assert 'PUBLIC REPORT UNAVAILABLE' in text and 'UNAVAILABLE' in text
+        assert 'VERIFIED MILEAGE CREDIT PENDING SECURE LINK' in text
+        assert '123,456,789' not in text
+    master={'real':Decimal(39999),'race':Decimal('59999.99'),
+            'connections':{'HaulMP':'Selected — review pending'},'haulmp_public_reporting_active':True}
+    with patch.object(art,'fit', wraps=art.fit) as fit:
+        with Image.open(art.render_master('Demo Driver',master)) as img:
+            assert img.size==(1584,993)
+        text=[str(call.args[2]) for call in fit.call_args_list]
+        assert 'PUBLIC REPORT' in text and 'UNAVAILABLE' in text and 'MEMBER CONFIRMED' in text

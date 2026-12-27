@@ -150,10 +150,12 @@ def sequence_instruction(view):
             'The bot checks A&T membership. Independent ownership verification is separate. '
             'Do not use Trucky? Type `!skip`.')
     if step==4:
+        from provider_cards import haulmp_public_reporting_active
         return panel('🌐 STEP 4 OF 6 • HaulMP (optional)',
             '**1.** Sign in to your own HaulMP account and join A&T.\n'
             '**2.** Tap **Enter HaulMP username** if shown, or copy this command and add your exact username or official forum profile URL after a space:\n```\n!haulmp\n```\n'
-            '**3.** The bot checks your exact username against the public A&T roster. Mileage tracking will require a secure account-linking API.\n\n'
+            '**3.** The bot checks your exact username against the public A&T roster. '
+            + ('Public mileage reporting is separate from verified mileage credit, which requires a secure account link.\n\n' if haulmp_public_reporting_active() else 'Mileage tracking will require a secure account-linking API.\n\n') +
             'A username or forum link alone cannot verify identity or award mileage. Do not use HaulMP? Type `!skip`.')
     labels={'trucksbook':'TrucksBook','trucky':'Trucky','haulmp':'HaulMP'}
     rows=[]
@@ -164,7 +166,8 @@ def sequence_instruction(view):
         if (provider in view.get('skipped_sources',()) or (view.get('selected_sources') is not None and provider not in view['selected_sources'])) and status.lower()=='not linked':status='Skipped'
         rows.append(f'**{labels[provider]}:** {status}')
         if provider=='haulmp' and view.get('haulmp_requested') and not view.get('haulmp_verified'):
-            rows.append('**HaulMP mileage tracking:** Not connected (secure API unavailable).')
+            from provider_cards import haulmp_reporting_summary
+            rows.extend(haulmp_reporting_summary())
     details='\n'.join(rows)+'\n\n'
     if step==5:
         if onboarding_sequence.can_reserve_number(view):

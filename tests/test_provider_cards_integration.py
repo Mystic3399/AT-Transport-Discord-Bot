@@ -274,3 +274,31 @@ async def test_public_report_rechecks_unique_claim_after_network_before_render()
         await pc.attach_haulmp_public_report(record,claim,pool=DB(),user=42)
         reread.assert_awaited_once()
     assert 'haulmp_public_report' not in record
+
+def test_haulmp_reporting_copy_accurately_tracks_feature_state():
+    with patch.object(pc,'enabled',lambda:True),patch.object(pc,'haulmp_public_report_enabled',lambda:True):
+        assert pc.haulmp_membership_confirmation()==('✅ A&T HaulMP membership confirmed. Public mileage reporting is active on your Tacho Card. '
+            'Verified mileage credit requires a secure account link.')
+        summary=' '.join(pc.haulmp_reporting_summary())
+        assert 'Available on !profile' in summary and 'when the feed is available' in summary
+        assert 'Verified mileage credit: Pending secure account link' in summary
+    for cards,report in ((False,True),(True,False)):
+        with patch.object(pc,'enabled',lambda:cards),patch.object(pc,'haulmp_public_report_enabled',lambda:report):
+            assert 'active on your Tacho Card' not in pc.haulmp_membership_confirmation()
+            assert 'Not connected' in ' '.join(pc.haulmp_reporting_summary())
+
+@pytest.mark.asyncio
+async def test_successful_actual_haulmp_command_uses_enabled_reporting_copy_only():
+    import haulmp_public_roster as roster
+    import haulmp_link_review as review
+    ctx=NS(guild=NS(id=1),author=NS(id=42,bot=False),channel=NS(id=9),reply=AsyncMock())
+    refresh=AsyncMock()
+    cmd=actual('select_haulmp_onboarding',dict(GUILD_ID=1,db_pool=DB(),provider_cards=pc,onboarding_sequence=seq,
+           haulmp_link_review=review,get_verification_by_channel=AsyncMock(return_value={'discord_user_id':42}),refresh_unified_registration=refresh))
+    match=roster.MembershipMatch('found','12345678-1234-5678-1234-567812345678','example')
+    with patch.object(registration,'enabled',lambda:True),patch.object(seq,'enabled',lambda:True),patch.object(seq,'selection_enabled',lambda:False),patch.object(pc,'request_haulmp',AsyncMock(return_value=True)) as request,patch.object(acceptance,'permitted',AsyncMock(return_value=True)),patch.object(registration,'state',AsyncMock(return_value={'steam_status':'Verified'})),patch.object(roster,'lookup_membership',AsyncMock(return_value=match)),patch.object(pc,'enabled',lambda:True),patch.object(pc,'haulmp_public_report_enabled',lambda:True):
+        await cmd(ctx,'example')
+        request.assert_awaited_once()
+        refresh.assert_awaited_once_with(42)
+    text=ctx.reply.await_args.args[0]
+    assert 'Public mileage reporting is active' in text and 'Verified mileage credit requires' in text

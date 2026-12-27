@@ -24,6 +24,23 @@ def enabled(env=None):
 def haulmp_public_report_enabled(env=None):
     return (os.environ if env is None else env).get('AT_HAULMP_PUBLIC_REPORT_ENABLED')=='YES'
 
+def haulmp_public_reporting_active():
+    """UI availability describes an enabled on-demand feed, not a fresh fetch."""
+    return enabled() and haulmp_public_report_enabled()
+
+def haulmp_membership_confirmation():
+    if haulmp_public_reporting_active():
+        return ('✅ A&T HaulMP membership confirmed. Public mileage reporting is active on your Tacho Card. '
+                'Verified mileage credit requires a secure account link.')
+    return '✅ A&T HaulMP membership confirmed. Mileage tracking will activate once a secure account-linking API is available.'
+
+def haulmp_reporting_summary():
+    if haulmp_public_reporting_active():
+        return ('Public mileage report: Available on !profile for a unique roster match when the feed is available.',
+                'Verified mileage credit: Pending secure account link.')
+    return ('Mileage tracking: Not connected (secure API unavailable).',)
+
+
 async def haulmp_public_claim(conn,user):
     """Read only the current exact roster-checked claim, never infer ownership.
 
@@ -193,8 +210,12 @@ def archived_trucky_rows(archives,user,account_id):
 
 async def source_record(conn,user,source,status):
     account=status[source]
-    if source=='haulmp':return {**account,'mileage':None,'note':('A&T roster member confirmed. Mileage tracking: Not connected (secure API unavailable). Miles Driven only; no Real/Race distinction.'
-        if account['status']=='Selected — review pending' else 'Miles Driven only; no Real/Race distinction. Verified HaulMP tracking scope is unavailable.')}
+    if source=='haulmp':
+        report_enabled=account['status']=='Selected — review pending' and haulmp_public_reporting_active()
+        note=('A&T roster member confirmed. Public mileage report unavailable or unmatched. Verified mileage credit pending secure account link.'
+              if report_enabled else 'A&T roster member confirmed. Mileage tracking: Not connected (secure API unavailable). Miles Driven only; no Real/Race distinction.'
+              if account['status']=='Selected — review pending' else 'Miles Driven only; no Real/Race distinction. Verified HaulMP tracking scope is unavailable.')
+        return {**account,'mileage':None,'note':note,'haulmp_public_reporting_active':report_enabled}
     if account['status']!='Verified':return {**account,'mileage':None,'note':'Mileage withheld pending independent ownership and membership verification.'}
     if source=='trucksbook':
         rows=await conn.fetch("""SELECT 'trucksbook' AS provider,p.job_id,p.discord_user_id,p.accepted_distance AS miles,
@@ -250,6 +271,7 @@ def master_record(profile,connection_status,role):
     real=miles(profile.get('real_miles'));race=miles(profile.get('trucky_race_miles'))
     qualifying=(real is not None and real>=COMBINED_REAL_MILES_REQUIRED) or (race is not None and race>=TRUCKY_RACE_MILES_REQUIRED)
     return dict(real=real,race=race,haulmp=None,connections=dict(connection_status),role=role,real_rank=tachograph.progression(real),
+        haulmp_public_reporting_active=connection_status.get('HaulMP')=='Selected — review pending' and haulmp_public_reporting_active(),
         race_rank=tachograph.progression(race,race=True),eligible_mileage=qualifying,real_target=COMBINED_REAL_MILES_REQUIRED,
         race_target=TRUCKY_RACE_MILES_REQUIRED,real_jobs=profile.get('jobs_completed'),total_jobs=profile.get('total_jobs'))
 

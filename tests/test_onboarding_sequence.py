@@ -187,3 +187,17 @@ def test_haulmp_membership_presentation_keeps_secure_finish_gate():
     assert 'ownership pending' not in description
     v['verified_sources']=()
     assert seq.stage(v)==5 and not seq.can_confirm(v)
+
+def test_active_public_report_summary_does_not_qualify_haulmp_only():
+    import provider_cards as pc
+    from unittest.mock import patch
+    v=view(tb='Verified',skipped=('trucky',),verified_sources=('trucksbook',),number=7)
+    v['haulmp_requested']=True
+    with patch.object(pc,'enabled',lambda:True),patch.object(pc,'haulmp_public_report_enabled',lambda:True):
+        description=flow.instruction(v).description
+        assert '**HaulMP:** A&T member confirmed' in description
+        assert 'Public mileage report: Available on !profile' in description
+        assert 'when the feed is available' in description
+        assert 'Verified mileage credit: Pending secure account link' in description
+        v['verified_sources']=()
+        assert seq.stage(v)==5 and not seq.can_confirm(v)
