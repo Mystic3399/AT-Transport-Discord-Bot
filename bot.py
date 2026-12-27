@@ -21,6 +21,10 @@ import shared_driver_ranks
 import race_announcements
 import steam_profile_names
 import onboarding_flow
+import onboarding_sequence
+import accepted_application_onboarding
+import provider_cards
+import haulmp_link_review
 import account_unlink
 import welcome_access_system
 
@@ -666,6 +670,9 @@ async def refresh_unified_registration(discord_user_id):
             if account["account_id"]:
                 details += f" (ID {account['account_id']})"
             embed.add_field(name=f"{label} — {account['status']}", value=details or "No account linked", inline=False)
+        if view.get("haulmp_requested"):
+            embed.add_field(name="HaulMP — verified" if view.get("haulmp_verified") else "HaulMP — review pending",
+                value="Identity reviewed; tracking scope separately checked." if view.get("haulmp_verified") else "Selected. No confirmed mileage connection yet.",inline=False)
         embed.set_footer(text="Linked records your chosen provider account. Verified requires ownership evidence. Mileage is processed separately.")
         message_id = session.get("verification_message_id")
         message = None
@@ -723,11 +730,15 @@ async def audit_registration_account(ctx, provider, outcome, account_id=None, di
 async def link_registration_provider(ctx, provider, account_id):
     """Reuse provider lookups; link existence is distinct from ownership proof."""
     import unified_registration_workflow_v2 as registration
+    import accepted_application_onboarding
     if ctx.guild is None or ctx.guild.id != GUILD_ID or ctx.author.bot or db_pool is None:
         return
     verification = await get_verification_by_channel(ctx.channel.id)
     if not verification or int(verification["discord_user_id"]) != ctx.author.id:
         await ctx.reply("Use this command in your own private /register channel.", mention_author=False)
+        return
+    if not await accepted_application_onboarding.permitted(ctx):
+        await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False)
         return
     if not account_id or not account_id.isascii() or not account_id.isdecimal() or len(account_id) > 30 or int(account_id) <= 0:
         await audit_registration_account(ctx, provider, "invalid_id")
@@ -769,9 +780,11 @@ async def link_registration_provider(ctx, provider, account_id):
         return
     await audit_registration_account(ctx, provider, "linked", account_id, canonical_name)
     label = "TrucksBook" if provider == "trucksbook" else "Trucky"
+    import onboarding_sequence
     confirmation = discord.Embed(
         title=f"✅ {label} account linked",
-        description=("Check the account details below. Run **!confirm** to finish registration "
+        description=("Check the account details below, then follow the next numbered platform step in this room." if onboarding_sequence.enabled() else
+                     "Check the account details below. Run **!confirm** to finish registration "
                      "and close this channel, or link your other tracking account first."),
         colour=discord.Colour.blue(),
     )
@@ -1078,6 +1091,9 @@ async def setup_database():
         await connection.execute(race_announcements.SCHEMA)
         await connection.execute(steam_profile_names.SCHEMA)
         await connection.execute(onboarding_flow.SCHEMA)
+        await connection.execute(onboarding_sequence.SCHEMA)
+        await connection.execute(provider_cards.SCHEMA)
+        await connection.execute(haulmp_link_review.SCHEMA)
         await connection.execute(account_unlink.SCHEMA)
     db_pool = pool
 
@@ -1098,13 +1114,41 @@ intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True
 
+async def handle_onboarding_getnumber(message,number_source):
+    import unified_registration_workflow_v2 as registration
+    if (not onboarding_sequence.enabled() or not registration.enabled() or db_pool is None
+        or message.author.bot or message.guild.id!=GUILD_ID or message.content.strip().casefold().split()[0:1]!=['$getnumber']):return False
+    verification=await get_verification_by_channel(message.channel.id)
+    if not verification:return False
+    if int(verification["discord_user_id"])!=message.author.id or message.content.strip().casefold()!='$getnumber':
+        await message.reply("Use exactly $getnumber in your own private room.",mention_author=False);return True
+    member=await message.guild.fetch_member(message.author.id)
+    if not await accepted_application_onboarding.accepted_member_or_bridge(member):
+        await message.reply(accepted_application_onboarding.guidance(),mention_author=False);return True
+    view=await registration.state(db_pool,member.id)
+    if not onboarding_sequence.can_reserve_number(view):
+        await message.reply("Complete each optional platform choice and verify at least one source first.",mention_author=False);return True
+    try:
+        existing=number_source.get_number(message.guild.id,member.id)
+        if member.id==message.guild.owner_id and existing is None:
+            await message.reply("Owner protected. Use the private onboarding preview.",mention_author=False);return True
+        number=existing if existing is not None else number_source.assign_number(message.guild.id,member.id)
+        if not onboarding_sequence.assigned_number(number) or number_source.get_owner(message.guild.id,number)!=member.id:
+            await message.reply("No number could be reserved. Accounts and roles unchanged.",mention_author=False);return True
+    except Exception:
+        await message.reply("Driver number service unavailable. Accounts and roles unchanged.",mention_author=False);return True
+    await message.reply(f"Driver number {number:03d} reserved. No role granted. Use !finishlinking when ready.",mention_author=False)
+    await refresh_unified_registration(member.id);return True
+
+
 class ATCommandBot(commands.Bot):
     async def setup_hook(self):
-        self.add_dynamic_items(TachographFlip, CareerButton)
+        self.add_dynamic_items(TachographFlip, CareerButton, ProviderCardSelect, ProviderCardHistory)
+        await website_company_bridge.onboarding_startup_probe()
         self.add_view(staff_copyembed.CopyTextView(GUILD_ID))
         try:
             from driver_number_integration import install
-            await install(self, GUILD_ID)
+            await install(self, GUILD_ID, onboarding_handler=handle_onboarding_getnumber)
         except Exception:
             import traceback
             print("DRIVER NUMBER INTEGRATION FAILED", flush=True)
@@ -8286,23 +8330,39 @@ async def make_tachograph(member, profile, side):
             profile['target_streak']=career['targetStreak']
             profile['division']=career['division']
             profile['career_positions']='MONTHLY '+(f"#{career['monthlyPosition']}" if career['monthlyPosition'] else '—')+'  ·  ALL-TIME '+(f"#{career['allTimePosition']}" if career['allTimePosition'] else '—')
+            if side == 'front' and provider_cards.enabled():
+                source_accounts=await provider_cards.accounts(connection,member.id)
+                connections=await provider_cards.connections(connection,member.id,source_accounts,discord_connected=True)
     await website_company_bridge.refresh_hub_links()
     hub=website_company_bridge.cached_hub_link(member.id)
     if hub:
         profile['linked_accounts']=[item for item in profile.get('linked_accounts',[]) if item['provider']!='Drivers Hub']+[dict(provider='Drivers Hub',name=hub['name'],status='Linked')]
-    role = tachograph.company_role(member, GUILD_ID)
-    return await asyncio.to_thread(
-        tachograph.render, member.display_name, profile, prefs, side, role
-    )
+    role = tachograph.company_role(member,GUILD_ID)
+    if side=='front' and provider_cards.enabled():
+        connections['Drivers Hub']=website_company_bridge.hub_connection_status(member.id)
+        master=provider_cards.master_record(profile,connections,role)
+        master['country_code']=prefs.get('country_code')
+        from driver_number_integration import assigned_number
+        master['driver_number']=assigned_number(member.id)
+        return await asyncio.to_thread(provider_cards.render_combined,member.display_name,master)
+    card_name=member.display_name
+    if provider_cards.enabled():
+        from driver_number_integration import assigned_number
+        number=assigned_number(member.id)
+        _,display_name=tachograph.driver_identity(member.display_name)
+        card_name=f"[{number:03d}] {display_name}" if number is not None else display_name
+    return await asyncio.to_thread(tachograph.render,card_name,profile,prefs,side,role)
 
 
 def tachograph_view(user_id, destination):
+    import provider_cards
     view = discord.ui.View(timeout=None)
     view.add_item(TachographFlip(user_id, destination))
     view.add_item(CareerButton(user_id))
     link=website_company_bridge.cached_hub_link(user_id)
     if link:
         view.add_item(discord.ui.Button(label="Open Hub Profile",url=link['url']))
+    if provider_cards.enabled():view.add_item(ProviderCardSelect(user_id,"combined"))
     return view
 
 
@@ -8346,6 +8406,85 @@ class TachographFlip(
         except Exception as error:
             print(f"TACHOGRAPH FLIP ERROR: {type(error).__name__}")
             await interaction.followup.send("Unable to load this card. Please try again.", ephemeral=True)
+
+
+async def load_provider_card(member,source=None):
+    async with db_pool.acquire() as conn:
+        async with conn.transaction(readonly=True):
+            profile=await fetch_driver_profile_stats(conn,member.id)
+            statuses=await provider_cards.accounts(conn,member.id)
+            if profile is None and statuses['haulmp']['status'] not in {'Selected — review pending','Verified'}:return None,None,None
+            source=source or provider_cards.default_source(statuses)
+            if source=='combined' and profile is None:source='haulmp'
+            if source!='combined':
+                record=await provider_cards.source_record(conn,member.id,source,statuses)
+                record['country_code']=await conn.fetchval("SELECT country_code FROM driver_card_preferences WHERE discord_user_id=$1",member.id)
+                record['role']=tachograph.company_role(member,GUILD_ID)
+                from driver_number_integration import assigned_number
+                record['driver_number']=assigned_number(member.id)
+    if source=='combined':return source,await make_tachograph(member,profile,'front'),None
+    return source,await asyncio.to_thread(provider_cards.render,member.display_name,source,record),record
+
+
+def source_card_view(user_id,source):
+    if source=='combined':return tachograph_view(user_id,'back')
+    view=discord.ui.View(timeout=None)
+    view.add_item(ProviderCardHistory(user_id,source))
+    view.add_item(ProviderCardSelect(user_id,source))
+    return view
+
+
+class ProviderCardSelect(discord.ui.DynamicItem[discord.ui.Select],template=r'at:sources:(?P<user_id>[0-9]+)'):
+    def __init__(self,user_id,source='combined'):
+        self.user_id=user_id
+        super().__init__(discord.ui.Select(custom_id=f'at:sources:{user_id}',placeholder='Choose your Tacho Card',row=1,
+            options=[discord.SelectOption(label=label,value=key,default=key==source) for key,(label,_) in provider_cards.SOURCES.items()]))
+    @classmethod
+    async def from_custom_id(cls,interaction,item,match):return cls(int(match['user_id']))
+    async def callback(self,interaction):
+        if not provider_cards.enabled():
+            await interaction.response.send_message('Source cards are not enabled. Use !profile.',ephemeral=True);return
+        if interaction.guild_id!=GUILD_ID or db_pool is None:
+            await interaction.response.send_message('Driver database unavailable.',ephemeral=True);return
+        await interaction.response.defer()
+        try:
+            member=interaction.guild.get_member(self.user_id)
+            values=interaction.data.get('values',[])
+            if not member or len(values)!=1 or values[0] not in provider_cards.SOURCES:
+                await interaction.followup.send('Source card unavailable.',ephemeral=True);return
+            source,image,_=await load_provider_card(member,values[0])
+            if image is None:
+                await interaction.followup.send('Driver profile unavailable.',ephemeral=True);return
+            await interaction.edit_original_response(attachments=[discord.File(image,filename='at-driver-profile.png')],view=source_card_view(member.id,source))
+        except Exception as error:
+            print(f'PROVIDER CARD RETRY: {type(error).__name__}',flush=True)
+            await interaction.followup.send('Unable to load this source card. Please try again.',ephemeral=True)
+
+
+class ProviderCardHistory(discord.ui.DynamicItem[discord.ui.Button],template=r'at:sourcehistory:(?P<user_id>[0-9]+):(?P<source>trucksbook|trucky|haulmp)'):
+    def __init__(self,user_id,source):
+        self.user_id,self.source=user_id,source
+        super().__init__(discord.ui.Button(label='Source history',style=discord.ButtonStyle.secondary,custom_id=f'at:sourcehistory:{user_id}:{source}'))
+    @classmethod
+    async def from_custom_id(cls,interaction,item,match):return cls(int(match['user_id']),match['source'])
+    async def callback(self,interaction):
+        if not provider_cards.enabled():
+            await interaction.response.send_message('Source cards are not enabled. Use !profile.',ephemeral=True);return
+        if interaction.guild_id!=GUILD_ID or db_pool is None or interaction.user.id!=self.user_id:
+            await interaction.response.send_message('Only this driver can view their source history.',ephemeral=True);return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            member=interaction.guild.get_member(self.user_id)
+            if not member:
+                await interaction.followup.send('Driver unavailable.',ephemeral=True);return
+            _,_,record=await load_provider_card(member,self.source)
+            if record is None:
+                await interaction.followup.send('Source history unavailable.',ephemeral=True);return
+            image=await asyncio.to_thread(provider_cards.render,member.display_name,self.source,record,True)
+            await interaction.followup.send(file=discord.File(image,filename='at-source-history.png'),ephemeral=True)
+        except Exception as error:
+            print(f'PROVIDER HISTORY RETRY: {type(error).__name__}',flush=True)
+            await interaction.followup.send('Unable to load source history. Please try again.',ephemeral=True)
 
 
 async def save_card_country(ctx, country: str):
@@ -8392,6 +8531,9 @@ class UnlinkConfirmation(discord.ui.View):
     async def confirm_unlink(self,interaction,button):
         await interaction.response.defer(ephemeral=True)
         try:
+            target=await interaction.guild.fetch_member(self.user_id)
+            if account_unlink.protected_owner(target):
+                raise ValueError("Owner accounts are protected from unlink testing. Use onboarding preview or /register to add sources.")
             await account_unlink.unlink(db_pool,self.user_id,self.actor_id,self.scope,self.fingerprint)
         except ValueError as error:
             await interaction.edit_original_response(content=str(error),embed=None,view=None)
@@ -8448,6 +8590,8 @@ async def unlink_driver(ctx,driver:str,account:str):
     try:
         async with db_pool.acquire() as connection:
             user_id=await account_unlink.resolve_target(connection,ctx.guild,driver)
+            if user_id==ctx.guild.owner_id or account_unlink.protected_owner(await ctx.guild.fetch_member(user_id)):
+                raise ValueError("Owner accounts are protected from unlink testing. Use onboarding preview or /register to add sources.")
             data,fingerprint,_=await account_unlink.snapshot(connection,user_id)
     except ValueError as error:
         await ctx.reply(str(error),ephemeral=True,mention_author=False)
@@ -8603,10 +8747,8 @@ async def driver_profile(
     try:
         async with db_pool.acquire() as connection:
             async with connection.transaction(readonly=True):
-                profile = await fetch_driver_profile_stats(
-                    connection,
-                    target_member.id,
-                )
+                profile=await fetch_driver_profile_stats(connection,target_member.id)
+                pending_haulmp=(provider_cards.enabled() and target_member.id==ctx.author.id and await provider_cards.haulmp_requested(connection,target_member.id))
 
     except Exception as error:
         print(
@@ -8624,7 +8766,7 @@ async def driver_profile(
         )
         return
 
-    if profile is None:
+    if profile is None and not pending_haulmp:
         if target_member.id == ctx.author.id:
             message = (
                 "❌ Your Discord account is not "
@@ -8645,20 +8787,20 @@ async def driver_profile(
         )
         return
 
-    fallback_embed = build_driver_profile_embed(
-        target_member,
-        profile,
-    )
-
     try:
-        profile_png = await make_tachograph(target_member, profile, "front")
-        await ctx.send(
-            file=discord.File(profile_png, filename="at-driver-profile.png"),
-            view=tachograph_view(target_member.id, "back"),
-        )
+        if provider_cards.enabled():
+            source,profile_png,_=await load_provider_card(target_member)
+            if profile_png is None:
+                await ctx.reply("Driver profile unavailable.",mention_author=False);return
+            view=source_card_view(target_member.id,source)
+        else:
+            profile_png=await make_tachograph(target_member,profile,"front")
+            view=tachograph_view(target_member.id,"back")
+        await ctx.send(file=discord.File(profile_png,filename="at-driver-profile.png"),view=view)
     except Exception as error:
         print(f"GRAPHICAL PROFILE FALLBACK: {error}")
-        await ctx.send(embed=fallback_embed)
+        if profile is None:await ctx.reply("Source card unavailable. Your onboarding choice is preserved.",mention_author=False)
+        else:await ctx.send(embed=build_driver_profile_embed(target_member,profile))
 
 
 
@@ -8991,6 +9133,9 @@ async def register_driver(ctx):
         )
         return
 
+    if not await accepted_application_onboarding.permitted(ctx):
+        await onboarding_reply(accepted_application_onboarding.guidance(),mention_author=False);return
+
     # ------------------------------------------
     # CHECK FOR EXISTING DRIVER LINK
     # ------------------------------------------
@@ -9316,6 +9461,9 @@ async def link_steam_for_registration(ctx):
     if verification is None or int(verification["discord_user_id"]) != ctx.author.id:
         await ctx.reply("Use `!linksteam` in your own private /register channel.", mention_author=False)
         return
+    import accepted_application_onboarding
+    if not await accepted_application_onboarding.permitted(ctx):
+        await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False);return
     callback = os.getenv("AT_STEAM_CALLBACK_URL", "").strip()
     realm = os.getenv("AT_STEAM_REALM", "").strip()
     if not callback or not realm:
@@ -9440,6 +9588,86 @@ async def register_trucksbook_in_channel(ctx, account_id: str = None):
         "Do not share passwords, authentication codes, session cookies or recovery codes.",
         mention_author=False,
     )
+
+
+@bot.command(name="haulmp")
+async def select_haulmp_onboarding(ctx,haulmp_id:str=None):
+    import unified_registration_workflow_v2 as registration
+    import accepted_application_onboarding
+    if not registration.enabled() or ctx.guild is None or ctx.guild.id!=GUILD_ID or ctx.author.bot or db_pool is None:return
+    if not onboarding_sequence.enabled():
+        await ctx.reply("HaulMP account linking is not enabled yet.",mention_author=False);return
+    verification=await get_verification_by_channel(ctx.channel.id)
+    if not verification or int(verification["discord_user_id"])!=ctx.author.id:
+        await ctx.reply("Use this in your own private /register channel.",mention_author=False);return
+    if not await accepted_application_onboarding.permitted(ctx):
+        await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False);return
+    if not await provider_cards.request_haulmp(db_pool,ctx.author.id,ctx.channel.id,haulmp_id):
+        await ctx.reply("Verify Steam first. Use your exact HaulMP account ID, username or official forum profile URL if known.",mention_author=False);return
+    await ctx.reply("HaulMP selected for independent review. This does not verify identity, award mileage or grant roles; your private room stays open. Follow the next step.",mention_author=False)
+    await refresh_unified_registration(ctx.author.id)
+
+
+@bot.hybrid_command(name="onboardingpreview",description="Owner-only read-only onboarding walkthrough")
+async def onboarding_preview(ctx,step:int=1):
+    if ctx.guild is None or ctx.guild.id!=GUILD_ID or ctx.author.id!=ctx.guild.owner_id or ctx.interaction is None:return
+    if step not in range(1,7):
+        await ctx.reply("Choose step 1–6.",ephemeral=True);return
+    view={'onboarding_sequence':True,'steam_status':'Verified' if step>1 else 'Not Linked',
+          'accounts':{'trucksbook':{'status':'Linked' if step>2 else 'Not Linked'},'trucky':{'status':'Linked' if step>3 else 'Not Linked'}},
+          'haulmp_requested':step>4,'skipped_sources':(),'verified_sources':('trucksbook',) if step>2 else (),
+          'assigned_driver_number':1 if step>5 else None}
+    embed=onboarding_flow.instruction(view);embed.title='PREVIEW ONLY • '+embed.title
+    path=Path(__file__).resolve().parent/'assets/onboarding'/f"{('steam','trucksbook','trucky','haulmp','getnumber','finishlinking')[step-1]}.png"
+    if path.is_file():
+        embed.set_image(url='attachment://'+path.name)
+        await ctx.reply(embed=embed,file=discord.File(path,filename=path.name),ephemeral=True,mention_author=False)
+    else:await ctx.reply(embed=embed,ephemeral=True,mention_author=False)
+
+
+@bot.command(name="skip")
+async def skip_optional_provider(ctx):
+    import unified_registration_workflow_v2 as registration
+    if not registration.enabled() or not onboarding_sequence.enabled() or ctx.guild is None or ctx.guild.id!=GUILD_ID or ctx.author.bot or db_pool is None:return
+    verification=await get_verification_by_channel(ctx.channel.id)
+    if not verification or int(verification["discord_user_id"])!=ctx.author.id or not await accepted_application_onboarding.permitted(ctx):
+        await ctx.reply("Use !skip only in your own accepted private registration room.",mention_author=False);return
+    view=await registration.state(db_pool,ctx.author.id)
+    if not await onboarding_sequence.skip(db_pool,ctx.author.id,ctx.channel.id,view):
+        await ctx.reply("Only optional platforms can be skipped. Steam, number and finish linking are required.",mention_author=False);return
+    await refresh_unified_registration(ctx.author.id)
+
+
+@bot.command(name="reviewhaulmp")
+async def review_haulmp_registration(ctx,member:discord.Member=None,haulmp_id:str=None,observed_steam_id64:str=None,evidence_sha256:str=None,observed_handle:str=None):
+    import unified_registration_workflow_v2 as registration
+    if ctx.guild is None or ctx.guild.id!=GUILD_ID or ctx.author.bot or db_pool is None:return
+    if not registration.enabled() or not haulmp_link_review.enabled():
+        await ctx.reply("HaulMP staff review is not enabled.",mention_author=False);return
+    if not is_private_verification_admin_channel(ctx):return
+    actor=await ctx.guild.fetch_member(ctx.author.id)
+    if not haulmp_link_review.reviewer_allowed(actor) or member is None or member.id==actor.id:return
+    member=await ctx.guild.fetch_member(member.id)
+    if not await accepted_application_onboarding.accepted_member_or_bridge(member):
+        await ctx.reply("Applicant acceptance is not confirmed.",mention_author=False);return
+    if any(v is None for v in (haulmp_id,observed_steam_id64,evidence_sha256)):
+        await ctx.reply("Use !reviewhaulmp @driver EXACT_HAULMP_ID MATCHING_STEAM_ID EVIDENCE_SHA256 [OBSERVED_FORUM_HANDLE] only after independent signed-in identity review. A forum profile alone is not proof.",mention_author=False);return
+    from haulmp_public_roster import fetch_public_company_snapshot
+    company_id=os.environ['AT_HAULMP_COMPANY_ID']
+    try:
+        snapshot,observed_at=await fetch_public_company_snapshot(expected_company_id=company_id)
+        async with db_pool.acquire() as conn:
+            channel=await conn.fetchval("SELECT verification_channel_id FROM unified_registration_sessions WHERE discord_user_id=$1",member.id)
+            reviewed=await haulmp_link_review.record_staff_review(conn,user=member.id,channel=channel,haulmp_id=haulmp_id,reviewer=actor.id,
+                 independently_authorised_reviewer=True,evidence_sha256=evidence_sha256,observed_steam_id64=observed_steam_id64,
+                 snapshot=snapshot,roster_observed_at=observed_at,company_id=company_id,observed_handle=observed_handle)
+        if reviewed:
+            await refresh_unified_registration(member.id)
+            await ctx.reply("Review recorded. Applicant must reserve a number and finish linking in their own private room. No roles or mileage changed.",mention_author=False)
+        else:await ctx.reply("Review not recorded. Check independent proof and current session.",mention_author=False)
+    except Exception as error:
+        print(f"HAULMP REVIEW RETRY: {type(error).__name__}",flush=True)
+        await ctx.reply("Review unavailable. No roles or mileage changed.",mention_author=False)
 
 
 @bot.command(name="registertrucky", aliases=["trucky"])
@@ -10797,12 +11025,14 @@ async def submit_trucksbook(
     print("--------------------------------")
 
 @bot.command(
-    name="confirm"
+    name="finishlinking", aliases=["confirm"]
 )
 async def confirm_verification(
     ctx,
 ):
     import unified_registration_workflow_v2 as registration
+    import accepted_application_onboarding
+    import onboarding_sequence
     if registration.enabled():
         if ctx.guild is None or ctx.guild.id != GUILD_ID or ctx.author.bot or db_pool is None:
             return
@@ -10810,6 +11040,17 @@ async def confirm_verification(
         if not verification or int(verification["discord_user_id"]) != ctx.author.id:
             await ctx.reply("Use !confirm in your own private registration channel.", mention_author=False)
             return
+        if not await accepted_application_onboarding.permitted(ctx):
+            await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False);return
+        invoked=getattr(ctx,'invoked_with','').casefold()
+        if not onboarding_sequence.enabled() and invoked=='finishlinking':
+            await ctx.reply("New linking workflow is not enabled. Use !confirm for existing onboarding.",mention_author=False);return
+        if onboarding_sequence.enabled():
+            if invoked!='finishlinking':
+                await ctx.reply("Use !finishlinking after optional platform steps and $getnumber. !confirm does not bypass them.",mention_author=False);return
+            view=await registration.state(db_pool,ctx.author.id)
+            if not onboarding_sequence.can_confirm(view):
+                await ctx.reply(embed=onboarding_flow.instruction(view),mention_author=False);return
         try:
             completed = await registration.complete_if_ready(db_pool, ctx.author.id, channel_id=ctx.channel.id)
             await refresh_unified_registration(ctx.author.id)

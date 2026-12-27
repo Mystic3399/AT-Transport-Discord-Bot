@@ -25,8 +25,8 @@ async def complete_onboarding_handoff(ctx, pool, guild_id, registration):
             session = view.get("session")
             if (not view["ready"] or view["steam_status"] != "Verified"
                     or not session or session["verification_channel_id"] != ctx.channel.id
-                    or not any(view["accounts"][p]["status"] in ("Linked", "Verified")
-                               for p in ("trucksbook", "trucky"))):
+                    or not (view.get("haulmp_verified") or any(view["accounts"][p]["status"] in ("Linked", "Verified")
+                               for p in ("trucksbook", "trucky")))):
                 return False
             async with pool.acquire() as conn:
                 confirmed = await conn.fetchval("""
@@ -36,11 +36,22 @@ async def complete_onboarding_handoff(ctx, pool, guild_id, registration):
                 """, ctx.author.id, ctx.channel.id)
             if not confirmed:
                 return False
-
+            import onboarding_sequence
+            if onboarding_sequence.enabled() and (getattr(ctx,'invoked_with','').casefold()!='finishlinking'
+                    or not onboarding_sequence.can_confirm(view)):
+                return False
             member = await guild.fetch_member(ctx.author.id)
+            # Never mutate the owner's roles.
+            if member.id == getattr(guild,'owner_id',None):
+                return True
             role_ids = {r.id for r in member.roles}
+            if DRIVER_ROLE_ID in role_ids and JOINING_ROLE_ID not in role_ids:return True
+            import accepted_application_onboarding
+            if (accepted_application_onboarding.enabled() and not
+                    await accepted_application_onboarding.accepted_member_or_bridge(member)):
+                return False
             if JOINING_ROLE_ID not in role_ids:
-                return True  # Existing drivers and non-joining users are unchanged.
+                return not onboarding_sequence.enabled()
             if welcome_access_system.is_restricted(member):
                 print(f"ONBOARDING ROLE HANDOFF BLOCKED user={member.id}: server verification or blacklist", flush=True)
                 return False
@@ -54,10 +65,10 @@ async def complete_onboarding_handoff(ctx, pool, guild_id, registration):
                 print(f"ONBOARDING ROLE HANDOFF BLOCKED user={member.id}: role hierarchy or permissions", flush=True)
                 return False
             if DRIVER_ROLE_ID not in role_ids:
-                await member.add_roles(driver, reason="A&T driver onboarding !confirm completed", atomic=True)
+                await member.add_roles(driver, reason="A&T driver onboarding explicit linking completed", atomic=True)
             # Keep the joining role until the driver role has been granted.
             # If removal fails, repeating !confirm retries without duplication.
-            await member.remove_roles(joining, reason="A&T driver onboarding !confirm completed", atomic=True)
+            await member.remove_roles(joining, reason="A&T driver onboarding explicit linking completed", atomic=True)
             print(f"ONBOARDING ROLE HANDOFF COMPLETE user={member.id}", flush=True)
             return True
         except discord.HTTPException as error:

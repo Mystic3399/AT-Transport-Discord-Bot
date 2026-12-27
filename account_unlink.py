@@ -51,6 +51,18 @@ def allowed(member,role_ids=None):
                for role in member.roles if role_ids is None or getattr(role,'id',None) in role_ids)
 
 
+def protected_owner(member):
+    """Never clear a current owner's identity as a test."""
+    import os
+    if member.id==member.guild.owner_id:return True
+    configured={int(v.strip()) for v in os.getenv('AT_PROTECTED_OWNER_IDS','').split(',')
+                if v.strip().isascii() and v.strip().isdecimal()}
+    if member.id in configured:return True
+    names={'owner','owner chief executive officer','co owner','co owner chief operator officer'}
+    return any(' '.join(re.sub('[^a-z0-9]+',' ',unicodedata.normalize('NFKC',role.name).casefold()).split()) in names
+               for role in member.roles)
+
+
 async def resolve_target(conn,guild,value):
     match=re.fullmatch(r'(?:<[@#]!?([0-9]{15,20})>|([0-9]{15,20}))',value.strip())
     if not match: raise ValueError('Choose a driver suggestion, @mention, Discord user ID, or private onboarding channel ID.')

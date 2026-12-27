@@ -196,6 +196,12 @@ def cached_hub_link(user_id):
         return None
     return _link_cache.get(int(user_id))
 
+def hub_connection_status(user_id):
+    """Distinguish confirmed bridge link, fresh absence and stale data."""
+    if not _link_loaded or time.monotonic()-_link_loaded>180:
+        return 'Status unavailable'
+    return 'Connected' if cached_hub_link(user_id) else 'Not linked'
+
 def service_headers(method, path, body=''):
     secret=os.getenv('AT_COMMAND_BRIDGE_SECRET','')
     timestamp=str(int(time.time()))
@@ -271,3 +277,46 @@ async def fetch_hub_avatar(user_id):
                     chunks.append(chunk)
                 return b''.join(chunks)
     except (aiohttp.ClientError,TimeoutError):return None
+
+async def _signed_onboarding_read(discord_user_id):
+    """Return only HTTP status and valid boolean eligibility; no raw body/logs."""
+    path=f'/api/integrations/onboarding-eligibility?discordUserId={discord_user_id}'
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8),cookie_jar=aiohttp.DummyCookieJar()) as session:
+            async with session.get('https://at-transport-ltd.com'+path,
+                                   headers=service_headers('GET',path),allow_redirects=False) as response:
+                if response.status!=200 or response.content_type!='application/json':return response.status,None
+                parts=[];size=0
+                async for chunk in response.content.iter_chunked(1024):
+                    size+=len(chunk)
+                    if size>4096:return response.status,None
+                    parts.append(chunk)
+                result=json.loads(b''.join(parts))
+                valid=isinstance(result,dict) and set(result)=={'eligible'} and type(result['eligible']) is bool
+                return response.status,result['eligible'] if valid else None
+    except (aiohttp.ClientError,ValueError,TypeError,TimeoutError):
+        return None,None
+
+
+def _onboarding_bridge_ready():
+    return os.getenv('AT_COMMAND_BRIDGE_ENABLED')=='true' and len(os.getenv('AT_COMMAND_BRIDGE_SECRET',''))>=32
+
+
+async def onboarding_eligibility(discord_user_id):
+    """Read-only signed website acceptance check; exact minimal contract."""
+    if (type(discord_user_id) is not int or not 10**14<=discord_user_id<=2**63-1
+            or os.getenv('AT_WEBSITE_ONBOARDING_ELIGIBILITY_ENABLED')!='YES'
+            or not _onboarding_bridge_ready()):
+        return False
+    status,eligible=await _signed_onboarding_read(discord_user_id)
+    return status==200 and eligible is True
+
+
+async def onboarding_startup_probe():
+    """Fixed synthetic future snowflake; opt-in only before new onboarding."""
+    if (os.getenv('AT_ONBOARDING_SIGNED_PROBE_ENABLED')!='YES' or not _onboarding_bridge_ready()
+            or any(os.getenv(k)=='YES' for k in ('AT_WEBSITE_ONBOARDING_ELIGIBILITY_ENABLED',
+               'AT_ACCEPTED_APPLICATION_ONBOARDING_ENABLED','AT_SEQUENTIAL_ONBOARDING_ENABLED','AT_HAULMP_STAFF_REVIEW_ENABLED'))):
+        return
+    status,eligible=await _signed_onboarding_read(9223372036854775807)
+    print(f'ONBOARDING SIGNED PROBE status={status if status is not None else "unavailable"} expected_false={status==200 and eligible is False}',flush=True)

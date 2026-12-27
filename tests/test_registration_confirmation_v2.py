@@ -28,7 +28,8 @@ class RegistrationConfirmationTests(unittest.IsolatedAsyncioTestCase):
         ns=dict(GUILD_ID=1,db_pool=object(),discord=discord,asyncio=SimpleNamespace(sleep=AsyncMock()),
                 onboarding_flow=SimpleNamespace(send=AsyncMock(),completion=lambda:'completion-panel'),
                 get_verification_by_channel=AsyncMock(return_value={'discord_user_id':owner}),
-                refresh_unified_registration=AsyncMock(),audit_registration_account=AsyncMock(),print=lambda *a,**k:None)
+                refresh_unified_registration=AsyncMock(),audit_registration_account=AsyncMock(),
+                driver_number_roles=SimpleNamespace(complete_onboarding_handoff=AsyncMock(return_value=True)),print=lambda *a,**k:None)
         exec(compile(ast.Module(body=[fn],type_ignores=[]),'bot.py','exec'),ns)
         return ctx,ns,discord
 

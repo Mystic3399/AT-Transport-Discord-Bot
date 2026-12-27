@@ -3,7 +3,19 @@ import os
 from pathlib import Path
 import sqlite3
 
-async def install(client, guild_id):
+_number_source=None
+_number_guild_id=None
+
+def assigned_number(user_id):
+    """Read authoritative persisted allocation, not a nickname or user claim."""
+    if _number_source is None or _number_guild_id is None:return None
+    try:
+        number=_number_source.get_number(_number_guild_id,user_id)
+        return number if type(number) is int and 1<=number<=999 and _number_source.get_owner(_number_guild_id,number)==user_id else None
+    except sqlite3.Error:return None
+
+async def install(client, guild_id, onboarding_handler=None):
+    global _number_source,_number_guild_id
     if os.getenv("AT_V2_ISOLATED_STAGING") == "YES":
         return
     if getattr(client, "_driver_numbers_installed", False):
@@ -29,8 +41,11 @@ async def install(client, guild_id):
         source.db.execute("ALTER TABLE drivers ADD COLUMN assigned_at INTEGER")
     source.db.commit()
     source.bot = client
+    _number_source,_number_guild_id=source,guild_id
     async def on_message(message):
         if message.guild and message.guild.id == guild_id:
+            if onboarding_handler and await onboarding_handler(message,source):
+                return
             await source.on_message(message)
     for command in commands:
         if command.name != "testwelcome":

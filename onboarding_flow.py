@@ -4,6 +4,7 @@ from io import BytesIO
 from functools import lru_cache
 from PIL import Image, ImageOps
 import discord
+import onboarding_sequence
 
 LOGO=Path(__file__).resolve().parent/'assets/tachograph/company-logo.webp'
 SCHEMA='''
@@ -32,10 +33,16 @@ def logo_png():
     return output.getvalue()
 
 
-async def send(channel,embed,**kwargs):
+async def send(channel,embed,visual=None,**kwargs):
     embed.set_thumbnail(url='attachment://at-onboarding.png')
-    return await channel.send(embed=embed,file=discord.File(BytesIO(logo_png()),filename='at-onboarding.png'),
-                              allowed_mentions=discord.AllowedMentions.none(),**kwargs)
+    logo=discord.File(BytesIO(logo_png()),filename='at-onboarding.png')
+    if visual:
+        path=Path(__file__).resolve().parent/'assets/onboarding'/f'{visual}.png'
+        if path.is_file():
+            embed.set_image(url='attachment://'+path.name)
+            return await channel.send(embed=embed,files=[logo,discord.File(path,filename=path.name)],
+                allowed_mentions=discord.AllowedMentions.none(),**kwargs)
+    return await channel.send(embed=embed,file=logo,allowed_mentions=discord.AllowedMentions.none(),**kwargs)
 
 
 def steam_signin(url):
@@ -49,12 +56,59 @@ def steam_signin(url):
 
 
 def stage(view):
+    if view.get('onboarding_sequence'):return onboarding_sequence.stage(view)
     if view['steam_status']!='Verified': return 1
     if not any(a['status'] in {'Linked','Verified'} for a in view['accounts'].values()): return 2
     return 3
 
 
+def sequence_instruction(view):
+    step=onboarding_sequence.stage(view)
+    if step==1:
+        return panel('🔐 STEP 1 OF 6 • Connect Steam (required)',
+            '**1.** Type `!linksteam` in this room.\n**2.** Open the one-time sign-in link.\n'
+            '**3.** Sign in to your own Steam account and return.\n\nThe link expires in 10 minutes. '
+            'Do not share it. Steam verification cannot be skipped.')
+    if step==2:
+        return panel('🚛 STEP 2 OF 6 • TrucksBook (optional)',
+            '**1.** Open your own TrucksBook profile.\n**2.** Copy only the number after /profile/ in the URL.\n'
+            '**3.** Type `!trucksbook YOUR_ID` in this room (example: `!trucksbook 123456`).\n\n'
+            'The bot checks your A&T membership. Linking is not ownership verification. '
+            'Do not use TrucksBook? Type `!skip`.')
+    if step==3:
+        return panel('🚚 STEP 3 OF 6 • Trucky (optional)',
+            '**1.** Open your own Trucky Hub profile/account.\n**2.** Find your numeric account ID.\n'
+            '**3.** Type `!trucky YOUR_ID` (example: `!trucky 209123`).\n\n'
+            'The bot checks A&T membership. Independent ownership verification is separate. '
+            'Do not use Trucky? Type `!skip`.')
+    if step==4:
+        return panel('🌐 STEP 4 OF 6 • HaulMP (optional)',
+            '**1.** Sign in to your own HaulMP account and join A&T.\n'
+            '**2.** Type `!haulmp` or `!haulmp YOUR_HAULMP_ACCOUNT_ID` if known. You can also submit your HaulMP username or https://forum.haulmp.com/u/USERNAME as a private review hint.\n'
+            '**3.** Management must independently verify ownership and membership. Ask staff here if unsure.\n\n'
+            'A username or forum link alone cannot verify identity or award mileage. Do not use HaulMP? Type `!skip`.')
+    labels={'trucksbook':'TrucksBook','trucky':'Trucky','haulmp':'HaulMP'}
+    rows=[]
+    for provider in onboarding_sequence.ORDER:
+        status=view.get('accounts',{}).get(provider,{}).get('status','Not linked')
+        if provider=='haulmp':
+            status='Verified' if view.get('haulmp_verified') else 'Review pending' if view.get('haulmp_requested') else status
+        if provider in view.get('skipped_sources',()) and status.lower()=='not linked':status='Skipped'
+        rows.append(f'**{labels[provider]}:** {status}')
+    details='\n'.join(rows)+'\n\n'
+    if step==5:
+        if onboarding_sequence.can_reserve_number(view):
+            details+='Your verified source is ready. Type **`$getnumber`** in this room to reserve your unique driver number. No Driver role is granted yet.'
+        else:
+            details+='At least one independently verified provider is needed before reserving a driver number. Linked or HaulMP review pending is not yet enough. You can add a source here without disconnecting existing accounts.'
+        return panel('🔢 STEP 5 OF 6 • Reserve driver number (required)',details)
+    details+=f"**Assigned driver number:** {view['assigned_driver_number']:03d}\n\n"
+    details+='Check your accounts, then type **`!finishlinking`**. Only this final command can complete onboarding and grant Driver role. You can add accounts later via /register.'
+    return panel('🏁 STEP 6 OF 6 • Finish linking (required)',details)
+
+
 def instruction(view):
+    if view.get('onboarding_sequence'):return sequence_instruction(view)
     step=stage(view)
     if step==1:
         return panel('🔐 STEP 1 OF 3 • Connect Steam',
@@ -92,7 +146,9 @@ def completion():
 
 
 async def advance(pool,channel,user_id,view):
-    phase=stage(view)
+    step=stage(view)
+    seq=view.get('onboarding_sequence')
+    phase=(25 if step==5 and onboarding_sequence.can_reserve_number(view) else step+10) if seq else step
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute('INSERT INTO driver_onboarding_flow(discord_user_id,channel_id) VALUES($1,$2) ON CONFLICT DO NOTHING',user_id,channel.id)
@@ -100,18 +156,20 @@ async def advance(pool,channel,user_id,view):
             if not saved['welcome_message_id']:
                 message=await send(channel,panel('🪪 WELCOME ABOARD • What happens next?',
                     'This is your **private A&T setup room**.\n\n'
-                    '**1. Connect Steam** — confirm your gaming account.\n'
-                    '**2. Link your tracker** — TrucksBook, Trucky, or both.\n'
-                    '**3. Finish** — open your personal driver card.\n\n'
+                    + ('**1. Connect Steam** — required.\n**2. TrucksBook** — optional.\n'
+                       '**3. Trucky** — optional.\n**4. HaulMP** — optional.\n**5. Reserve your driver number** — required.\n**6. Finish linking** — required.\n\n'
+                       if seq else '**1. Connect Steam** — confirm your gaming account.\n'
+                       '**2. Link your tracker** — TrucksBook, Trucky, or both.\n'
+                       '**3. Finish** — open your personal driver card.\n\n') +
                     'Follow **one message at a time**. The bot will guide you.\n'
                     'Only you and authorised A&T staff can see this room.\n'
                     'Started by mistake? Type `!cancel`.'))
                 await conn.execute('UPDATE driver_onboarding_flow SET welcome_message_id=$3 WHERE discord_user_id=$1 AND channel_id=$2',user_id,channel.id,message.id)
             if phase!=saved['phase']:
-                if saved['phase']==1 and phase>=2:
+                if (saved['phase']==1 and phase>=2) or (saved['phase']==11 and phase>=12):
                     await send(channel,panel('✅ STEAM VERIFIED',
                         '**Your Steam sign-in worked.**\nYou can now link your tracking account below.', 'success'))
-                await send(channel,instruction(view))
+                await send(channel,instruction(view),**({'visual':('steam','trucksbook','trucky','haulmp','getnumber','finishlinking')[step-1]} if seq and not (step==5 and not onboarding_sequence.can_reserve_number(view)) else {}))
                 await conn.execute('UPDATE driver_onboarding_flow SET phase=$3,last_failure_key=NULL WHERE discord_user_id=$1 AND channel_id=$2',user_id,channel.id,phase)
 
 

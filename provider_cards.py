@@ -1,0 +1,231 @@
+"""Read-only independent provider cards; source rows never award Combined miles."""
+from collections import defaultdict
+from datetime import datetime
+from decimal import Decimal,InvalidOperation,ROUND_CEILING
+from io import BytesIO
+from pathlib import Path
+import json,os
+from PIL import Image,ImageDraw,ImageFont,ImageOps
+from career_details import delivery
+from trucky_linked_allocation_v2 import vault_candidate
+SOURCES={'combined':('Combined','#00D8FF'),'trucksbook':('TrucksBook','#67A8FF'),'trucky':('Trucky','#FF7859'),'haulmp':('HaulMP','#39DCAB')}
+ROOT=Path(__file__).resolve().parent
+SCHEMA="""CREATE TABLE IF NOT EXISTS driver_haulmp_intent (
+ discord_user_id BIGINT PRIMARY KEY,verification_channel_id BIGINT NOT NULL,
+ requested_haulmp_id TEXT,requested_haulmp_handle TEXT,requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE driver_haulmp_intent ADD COLUMN IF NOT EXISTS requested_haulmp_id TEXT;
+ALTER TABLE driver_haulmp_intent ADD COLUMN IF NOT EXISTS requested_haulmp_handle TEXT;
+"""
+def enabled(env=None):
+    return (os.environ if env is None else env).get('AT_PROVIDER_CARDS_ENABLED')=='YES'
+
+async def request_haulmp(pool,user,channel,haulmp_id=None):
+    from haulmp_link_review import pending_input
+    stable,handle=pending_input(haulmp_id)
+    if haulmp_id is not None and not (stable or handle):return False
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            session=await conn.fetchrow("SELECT status,verification_channel_id FROM unified_registration_sessions WHERE discord_user_id=$1 FOR UPDATE",user)
+            if not session or session['status']=='cancelled' or session['verification_channel_id']!=channel:return False
+            if not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM unified_steam_links WHERE discord_user_id=$1 AND verified_at IS NOT NULL)",user):return False
+            await conn.execute("""INSERT INTO driver_haulmp_intent(discord_user_id,verification_channel_id,requested_haulmp_id,requested_haulmp_handle)
+              VALUES($1,$2,$3,$4) ON CONFLICT(discord_user_id) DO UPDATE SET verification_channel_id=EXCLUDED.verification_channel_id,
+              requested_haulmp_id=COALESCE(EXCLUDED.requested_haulmp_id,driver_haulmp_intent.requested_haulmp_id),
+              requested_haulmp_handle=COALESCE(EXCLUDED.requested_haulmp_handle,driver_haulmp_intent.requested_haulmp_handle),requested_at=NOW()""",user,channel,stable,handle)
+    return True
+
+async def haulmp_requested(conn,user):
+    if not await conn.fetchval("SELECT to_regclass('driver_haulmp_intent')"):return False
+    return bool(await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM driver_haulmp_intent h
+      JOIN unified_registration_sessions s USING(discord_user_id) WHERE h.discord_user_id=$1 AND s.status<>'cancelled'
+      AND h.verification_channel_id=s.verification_channel_id)""",user))
+
+async def accounts(conn,user):
+    # Evidence gates match the verified ownership model rather than a cosmetic tick.
+    rows=await conn.fetch("""SELECT l.provider,l.provider_account_id,l.provider_display_name,
+      (l.verified_at IS NOT NULL AND EXISTS(SELECT 1 FROM unified_provider_claims c
+      JOIN unified_steam_links s ON s.discord_user_id=c.discord_user_id AND s.verified_at IS NOT NULL
+      WHERE c.discord_user_id=l.discord_user_id AND c.provider=l.provider AND c.provider_account_id=l.provider_account_id
+      AND c.status='approved' AND c.ownership_confirmed AND c.membership_confirmed AND c.ownership_evidence_sha256 IS NOT NULL
+      AND (c.expires_at IS NULL OR c.expires_at>NOW())
+      AND ((l.provider='trucky' AND c.ownership_evidence_kind='trucky_signed_job_steam_match')
+        OR(l.provider='trucksbook' AND c.ownership_evidence_kind='trucksbook_staff_reviewed_profile_steam_mapping'
+          AND c.reviewed_by IS NOT NULL AND c.reviewed_at IS NOT NULL)))) AS verified
+      FROM unified_provider_links l WHERE l.discord_user_id=$1""",user)
+    result={p:{'status':'Not linked','id':None,'name':None} for p in SOURCES if p!='combined'}
+    for r in rows:
+        if r['provider'] in result:
+            result[r['provider']]={'status':'Verified' if r['verified'] else 'Linked — verification pending',
+             'id':r['provider_account_id'],'name':r['provider_display_name']}
+    claims=await conn.fetch("""SELECT provider,provider_account_id,provider_display_name FROM unified_provider_claims
+      WHERE discord_user_id=$1 AND status<>'rejected'""",user)
+    for r in claims:
+        if r['provider'] in result and result[r['provider']]['id'] is None:
+            result[r['provider']]={'status':'Pending verification','id':r['provider_account_id'],'name':r['provider_display_name']}
+    if await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM driver_links WHERE discord_user_id=$1
+       AND trucksbook_name<>('__unlinked_driver_'||discord_user_id::text||'__'))""",user) and result['trucksbook']['id'] is None:
+        result['trucksbook']['status']='Linked — verification pending'
+    if await haulmp_requested(conn,user):
+        result['haulmp']['status']='Selected — review pending'
+        import haulmp_link_review as review
+        if review.enabled():
+            channel=await conn.fetchval('SELECT verification_channel_id FROM unified_registration_sessions WHERE discord_user_id=$1',user)
+            if channel and await review.confirmable(conn,user,channel):result['haulmp']['status']='Verified'
+    return result
+
+def default_source(status):
+    verified=[p for p,a in status.items() if a['status']=='Verified']
+    if len(verified)==1:return verified[0]
+    if not verified:
+        linked=[p for p,a in status.items() if a['status']!='Not linked']
+        if len(linked)==1:return linked[0]
+    return 'combined'
+
+def project(rows):
+    grouped=defaultdict(list)
+    for row in rows:grouped[str(row['job_id'])].append(row)
+    accepted=[]
+    for versions in grouped.values():
+        try:
+            facts={(r['mileage_type'],Decimal(str(r['miles']))) for r in versions}
+            if len(facts)!=1:continue
+            kind,n=next(iter(facts))
+            if kind not in ('real','race') or not n.is_finite() or n<=0:continue
+        except (InvalidOperation,ValueError,TypeError):continue
+        accepted.append(versions[0])
+    accepted.sort(key=lambda r:r['delivered_at'].isoformat() if r.get('delivered_at') else '',reverse=True)
+    return dict(real=sum((Decimal(str(r['miles'])) for r in accepted if r['mileage_type']=='real'),Decimal(0)),
+     race=sum((Decimal(str(r['miles'])) for r in accepted if r['mileage_type']=='race'),Decimal(0)),
+     jobs=len(accepted),history=[delivery(dict(r)) for r in accepted[:25]])
+
+def unpack(value):
+    if isinstance(value,str):
+        try:return json.loads(value)
+        except (ValueError,TypeError):return None
+    return value
+
+def trusted_tb_source(row,account_id):
+    raw=row.get('source_history');history=unpack(raw)
+    if raw is not None and history is None:return False
+    if not history:return row.get('event_account')==account_id
+    if not isinstance(history,list):return False
+    from world_of_trucks_policy_v2 import classify_event_mileage,exceeds_mileage_speed_limit
+    ids=set()
+    try:
+        for item in history:
+            if not isinstance(item,dict):return False
+            if item.get('account_id') is not None:ids.add(item['account_id'])
+            if item.get('unit')!='mi' or classify_event_mileage('trucksbook',item.get('stats_type')) is None or exceeds_mileage_speed_limit(item.get('max_speed'),item.get('max_speed_unit')) or type(item.get('distance')) is not int or Decimal(item['distance'])!=Decimal(str(row['miles'])):return False
+        return ids=={account_id} and row.get('event_account') in (None,account_id)
+    except (TypeError,ValueError,InvalidOperation,KeyError):return False
+
+def archived_trucky_rows(archives,user,account_id):
+    results=[]
+    for archive in archives:
+        originals=unpack(archive.get('original_legs'))
+        if not isinstance(originals,list):continue
+        for leg in originals:
+            if not isinstance(leg,dict):continue
+            original=unpack(leg.get('trucky_original_json'));obs=unpack(leg.get('trucky_source'))
+            if not isinstance(original,dict) or not isinstance(obs,list):continue
+            if original.get('provider')!='trucky' or str(original.get('discord_user_id'))!=str(user) or original.get('provider_account_id')!=account_id:continue
+            try:
+                c=vault_candidate(obs,user)
+                if not c or c['provider_account_id']!=account_id or c['provider_job_id']!=original['provider_job_id']:continue
+                if c['source_sha256']!=original['source_evidence_sha256'] or c['mileage_type']!=original['mileage_type'] or c['miles']!=Decimal(str(original['miles'])):continue
+                at=datetime.fromisoformat(original['delivered_at']) if isinstance(original.get('delivered_at'),str) else original.get('delivered_at')
+                if at!=c.get('delivered_at'):continue
+                results.append(dict(provider='trucky',job_id=c['provider_job_id'],mileage_type=c['mileage_type'],miles=c['miles'],delivered_at=c['delivered_at'],source_payload={'job_metadata':c.get('job_metadata',{})}))
+            except (ValueError,TypeError,KeyError,InvalidOperation):continue
+    return results
+
+async def source_record(conn,user,source,status):
+    account=status[source]
+    if source=='haulmp':return {**account,'mileage':None,'note':'Miles Driven only; no Real/Race distinction. Verified HaulMP tracking scope is unavailable.'}
+    if account['status']!='Verified':return {**account,'mileage':None,'note':'Mileage withheld pending independent ownership and membership verification.'}
+    if source=='trucksbook':
+        rows=await conn.fetch("""SELECT 'trucksbook' AS provider,p.job_id,p.discord_user_id,p.accepted_distance AS miles,
+        'real' AS mileage_type,p.processed_at AS delivered_at,e.source_payload,e.provider_account_id AS event_account,history.source_history
+        FROM processed_jobs p LEFT JOIN unified_provider_job_events e ON e.provider='trucksbook' AND e.provider_job_id=p.job_id AND e.discord_user_id=p.discord_user_id
+        LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('account_id',h.provider_account_id,'distance',h.evidence->'distance','unit',h.evidence->'unit',
+         'stats_type',h.evidence->'stats_type','max_speed',h.evidence->'max_speed','max_speed_unit',h.evidence->'max_speed_unit','origin',h.evidence->'origin',
+         'destination',h.evidence->'destination','game',h.evidence->'game','cargo',h.evidence->'cargo')) source_history
+         FROM pending_provider_job_history_v2 h WHERE h.provider='trucksbook' AND h.provider_job_id=p.job_id AND h.source_kind='verified_webhook_source') history ON TRUE
+        WHERE p.discord_user_id=$1 AND p.accepted_distance>0 AND LOWER(p.statistics) LIKE 'real%'""",user)
+        result=project([dict(r) for r in rows if trusted_tb_source(dict(r),account['id'])])
+        note='Verified accepted Real source records only; historical totals without account evidence excluded.'
+    else:
+        rows=await conn.fetch("""SELECT provider,provider_job_id,provider_account_id,source_kind,evidence
+          FROM pending_provider_job_history_v2 WHERE provider='trucky' AND source_kind='authenticated_api'
+          AND provider_job_id IN(SELECT provider_job_id FROM pending_provider_job_history_v2 WHERE provider='trucky'
+          AND provider_account_id=$1 AND source_kind='authenticated_api')""",account['id'])
+        groups=defaultdict(list)
+        for r in rows:groups[r['provider_job_id']].append(dict(r))
+        valid=[]
+        for versions in groups.values():
+            c=vault_candidate(versions,user)
+            if c and c['provider_account_id']==account['id']:
+                valid.append(dict(provider='trucky',job_id=c['provider_job_id'],mileage_type=c['mileage_type'],miles=c['miles'],delivered_at=c.get('delivered_at'),source_payload={'job_metadata':c.get('job_metadata',{})}))
+        credited=await conn.fetch("""SELECT c.provider,c.provider_job_id AS job_id,c.mileage_type,c.miles,c.delivered_at,e.source_payload
+          FROM unified_v2_production_credit_ledger c LEFT JOIN unified_provider_job_events e ON e.provider=c.provider
+          AND e.provider_job_id=c.provider_job_id AND e.discord_user_id=c.discord_user_id AND e.provider_account_id=c.provider_account_id
+          WHERE c.provider='trucky' AND c.discord_user_id=$1 AND c.provider_account_id=$2""",user,account['id'])
+        archives=[]
+        if await conn.fetchval("SELECT to_regclass('historical_tacho_correction_archive_v1')"):
+            archives=await conn.fetch("SELECT original_legs FROM historical_tacho_correction_archive_v1 WHERE discord_user_id=$1",user)
+        result=project(valid+[dict(r) for r in credited]+archived_trucky_rows([dict(a) for a in archives],user,account['id']))
+        note='Validated retained API and credited source jobs; no historical aggregates.'
+    return {**account,'mileage':result if result['jobs'] else None,'note':note if result['jobs'] else 'No independently confirmed source jobs available yet.'}
+
+async def connections(conn,user,provider_status,*,discord_connected):
+    steam=await conn.fetchrow("SELECT verified_at FROM unified_steam_links WHERE discord_user_id=$1",user)
+    if steam and steam['verified_at'] is not None:status='Verified'
+    elif steam or await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM unified_steam_auth_states WHERE discord_user_id=$1 AND consumed_at IS NULL AND expires_at>NOW())""",user):status='Pending verification'
+    else:status='Not linked'
+    return {'Discord':'Connected' if discord_connected else 'Not linked','Steam':status,
+        'TrucksBook':provider_status['trucksbook']['status'],'Trucky':provider_status['trucky']['status'],
+        'HaulMP':provider_status['haulmp']['status'],'Drivers Hub':'Status unavailable'}
+
+def master_record(profile,connection_status,role):
+    import tachograph
+    from company_mods_eligibility_v2 import COMBINED_REAL_MILES_REQUIRED,TRUCKY_RACE_MILES_REQUIRED
+    def miles(value):
+        if value is None:return None
+        try:
+            n=Decimal(str(value));return n if n.is_finite() and n>=0 else None
+        except (ValueError,InvalidOperation):return None
+    real=miles(profile.get('real_miles'));race=miles(profile.get('trucky_race_miles'))
+    qualifying=(real is not None and real>=COMBINED_REAL_MILES_REQUIRED) or (race is not None and race>=TRUCKY_RACE_MILES_REQUIRED)
+    return dict(real=real,race=race,haulmp=None,connections=dict(connection_status),role=role,real_rank=tachograph.progression(real),
+        race_rank=tachograph.progression(race,race=True),eligible_mileage=qualifying,real_target=COMBINED_REAL_MILES_REQUIRED,
+        race_target=TRUCKY_RACE_MILES_REQUIRED,real_jobs=profile.get('jobs_completed'),total_jobs=profile.get('total_jobs'))
+
+def render_combined(name,record):
+    from provider_premium_art import render_master
+    return render_master(name,record)
+
+def render(name,source,record,back=False):
+    if not back:
+        from provider_premium_art import render_source
+        return render_source(name,source,record)
+    label,accent=SOURCES[source];img=Image.new('RGB',(1200,680),'#102A3E');d=ImageDraw.Draw(img)
+    font_path=ROOT/'assets/profile/fonts/LiberationSans-Bold.ttf'
+    def txt(x,y,value,size=28,fill='#F0F6FF',width=1080):
+        value=str(value)
+        while size>15 and d.textlength(value,font=ImageFont.truetype(str(font_path),size))>width:size-=1
+        font=ImageFont.truetype(str(font_path),size)
+        while len(value)>1 and d.textlength(value,font=font)>width:value=value[:-2]+'…'
+        d.text((x,y),value,font=font,fill=fill)
+    d.rounded_rectangle((16,16,1184,664),32,outline=accent,width=3)
+    logo=ImageOps.contain(Image.open(ROOT/'assets/tachograph/company-logo.webp').convert('RGBA'),(180,78));img.paste(logo,(48,32),logo)
+    txt(250,40,label.upper()+' • PRIVATE SOURCE HISTORY',34,accent);txt(250,95,name,28)
+    txt(54,160,record['status'],27,accent)
+    data=record.get('mileage')
+    if data:
+        for i,j in enumerate(data['history'][:6]):
+            route=' → '.join(x for x in (j.get('origin'),j.get('destination')) if x) or 'Route unavailable'
+            txt(54,228+i*50,route,25,width=790);txt(895,228+i*50,f"{j['miles']:,.1f} mi",25,accent,240)
+    else:txt(54,280,'SOURCE HISTORY NOT AVAILABLE',42)
+    txt(54,574,record['note'],23,width=1090);txt(54,615,'Source records can overlap; Combined counts eligible journeys once.',21,accent)
+    out=BytesIO();img.save(out,'PNG');out.seek(0);return out

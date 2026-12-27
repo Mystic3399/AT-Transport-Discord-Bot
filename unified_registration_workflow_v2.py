@@ -67,6 +67,23 @@ async def state(pool, user_id):
             links = await conn.fetch('SELECT * FROM unified_provider_links WHERE discord_user_id=$1', user_id)
             claims = await conn.fetch('SELECT * FROM unified_provider_claims WHERE discord_user_id=$1', user_id)
             steam_pending = await conn.fetchval('SELECT EXISTS(SELECT 1 FROM unified_steam_auth_states WHERE discord_user_id=$1 AND expires_at>NOW() AND consumed_at IS NULL)', user_id)
+            import onboarding_sequence
+            sequence=onboarding_sequence.enabled()
+            haulmp_selected=False
+            haulmp_verified=False
+            skipped=()
+            verified_sources=()
+            number=None
+            if sequence:
+                from provider_cards import haulmp_requested,accounts as strict_accounts
+                from haulmp_link_review import confirmable
+                from driver_number_integration import assigned_number
+                haulmp_selected=await haulmp_requested(conn,user_id)
+                haulmp_verified=bool(haulmp_selected and session and await confirmable(conn,user_id,session['verification_channel_id']))
+                skipped=await onboarding_sequence.choices(conn,user_id,session['verification_channel_id']) if session else ()
+                strict=await strict_accounts(conn,user_id)
+                verified_sources=tuple(p for p in ('trucksbook','trucky') if strict[p]['status']=='Verified')
+                number=assigned_number(user_id)
             legacy = None
             if not any(r['provider'] == 'trucksbook' for r in links):
                 if await conn.fetchval("SELECT to_regclass('public.driver_links')"):
@@ -90,11 +107,13 @@ async def state(pool, user_id):
     steam_verified = bool(steam and steam['verified_at'] is not None)
     ready = bool(steam_verified and profile and profile['status'] == 'active'
                  and session and session['status'] == 'approved'
-                 and any(a['status'] in ('Linked', 'Verified') for a in accounts.values()))
+                 and (haulmp_verified or any(a['status'] in ('Linked', 'Verified') for a in accounts.values())))
     return dict(session=dict(session) if session else None,
                 steam_id64=steam['steam_id64'] if steam_verified else None,
                 steam_status='Verified' if steam_verified else 'Pending' if steam_pending else 'Not Linked',
-                accounts=accounts, ready=ready)
+                accounts=accounts, ready=ready,haulmp_requested=haulmp_selected,haulmp_verified=haulmp_verified,
+                onboarding_sequence=sequence,skipped_sources=skipped,verified_sources=verified_sources,
+                assigned_driver_number=number)
 
 
 async def link_supported_account(pool, user_id, provider, account_id, canonical_name):
@@ -154,8 +173,12 @@ async def complete_if_ready(pool, user_id, channel_id=None):
                 return False
             steam = await conn.fetchrow('SELECT verified_at FROM unified_steam_links WHERE discord_user_id=$1 FOR UPDATE', user_id)
             links = await conn.fetch('SELECT provider FROM unified_provider_links WHERE discord_user_id=$1 FOR UPDATE', user_id)
-            if not steam or steam['verified_at'] is None or not links:
+            if not steam or steam['verified_at'] is None:
                 return False
+            if not links:
+                from haulmp_link_review import confirmable
+                if channel_id is None or not await confirmable(conn,user_id,channel_id):
+                    return False
             await conn.execute("UPDATE unified_registration_sessions SET status='approved',updated_at=NOW() WHERE discord_user_id=$1 AND status<>'approved'", user_id)
             await conn.execute("UPDATE unified_driver_profiles SET status='active',activated_at=COALESCE(activated_at,NOW()) WHERE discord_user_id=$1 AND status='pending'", user_id)
             if channel_id is not None:
