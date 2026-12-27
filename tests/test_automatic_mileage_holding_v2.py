@@ -139,7 +139,8 @@ class ReleasePathTests(unittest.TestCase):
     def test_no_unverified_provider_autocredit(self):
         source=(ROOT/'trucky_linked_allocation_v2.py').read_text()
         self.assertIn("s.verified_at IS NOT NULL",source)
-        self.assertIn("r.status='approved'",source)
+        self.assertIn("l.verified_at IS NOT NULL",source)
+        self.assertIn("p.status='active'",source)
         self.assertIn('account not in member_ids and user not in alternate_member_ids',source)
 
 

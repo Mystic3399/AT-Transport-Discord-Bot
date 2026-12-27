@@ -54,3 +54,6 @@ async def test_career_details():
     assert result['member_since'] is None
     assert result['race_permanent_achievements']==()
     assert 'latest_award' not in result
+
+def test_current_dispatch_title_is_removed_from_driver_name():
+    assert t.driver_identity('[002] Dispatch & Transport Manager | Test Driver')==('002','Test Driver')

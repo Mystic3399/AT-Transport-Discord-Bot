@@ -3456,7 +3456,7 @@ async def replay_saved_trucksbook_jobs():
         result = await record_real_job(
             job_id,name,user,evidence["distance"],
             historical_backfill_source=historical_backfill_source,
-            historical_provider_account_id=account if historical_backfill_source or company_assignment else None)
+            historical_provider_account_id=account)
         if result and result.get("status") == "added":
             credited += 1
             # Defer Discord API updates until the batch has settled. Several
@@ -4168,6 +4168,14 @@ async def on_message(message):
             except Exception:
                 # Evidence capture must not interrupt the established processor.
                 print("PENDING TRUCKSBOOK HISTORY retention_failed", flush=True)
+    # In the linked mileage production workflow, new source messages follow
+    # the same verified, idempotent allocation path as recovered jobs.
+    # Never fall through to the old writer (which accepted name-only links,
+    # arbitrary webhook sources and unvalidated distance units). A trusted
+    # source is retained above; the approved worker performs all checks.
+    if (not staging and message.webhook_id is not None
+            and os.getenv("AT_V2_LINKED_TRUCKY_MILEAGE_ENABLED") == "YES"):
+        return
     if message.webhook_id is None:
         await bot.process_commands(
             message
@@ -7704,7 +7712,7 @@ async def fetch_driver_profile_stats(connection, discord_user_id):
     if row.get('trucky_account_id'):
         accounts.append(dict(provider='Trucky',name=str(row.get('trucky_display_name') or 'Trucky Driver'),
                              account_id=row['trucky_account_id'],
-                             status='Verified' if row.get('trucky_verified') else 'Linked'))
+                             status='Verified' if row.get('trucky_verified') else 'ID verification required'))
     linked_race = linked_real = None
     credited_race_jobs = 0
     if os.getenv('AT_V2_LINKED_TRUCKY_MILEAGE_ENABLED') == 'YES':

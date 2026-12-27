@@ -216,7 +216,10 @@ def driver_identity(display_name):
     title, separator, remainder = name.partition("|")
     known_titles = {"ceo", "owner", "co-owner", "co owner", "co-founder",
                     "co founder", "director", "manager", "driver", "staff",
-                    "events manager", "recruitment manager", "lead it server support"}
+                    "events manager", "recruitment manager", "lead it server support",
+                    "dispatch & transport manager", "dispatch and transport manager",
+                    "dispatch manager", "transport manager", "general manager",
+                    "media manager", "night shift operations manager"}
     titles = [part.strip().casefold() for part in title.split("/")]
     if separator and remainder.strip() and all(part in known_titles for part in titles):
         name = remainder.strip()
@@ -411,7 +414,11 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
             metal(345,204,name,36,width=239)
         draw.line((345,249,584,249),fill=CYAN,width=1)
         text(345,254,"ROLE",15,CYAN)
-        metal(345,274,role,24,width=239)
+        if role.endswith(" / DRIVER") and draw.textlength(role.upper(),font=font(14))>239:
+            metal(345,271,role.removesuffix(" / DRIVER"),16,width=239)
+            text(345,290,"DRIVER",10,CYAN,width=239)
+        else:
+            metal(345,274,role,24,width=239)
         draw.line((345,305,574,305),fill=CYAN,width=1)
         text(345,314,"COUNTRY",15,CYAN)
         metal(345,334,country["name"] if country else "NOT SET",23,width=254)
@@ -421,7 +428,7 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
         metal(629,176,"LINKED ACCOUNTS",16,width=260)
         draw.line((616,197,919,197),fill="#296181")
         accounts={item["provider"]:item for item in profile.get("linked_accounts",[])}
-        accounts["Discord"]={"name":discord_display_name,"status":"Linked"}
+        accounts["Discord"]={"name":name,"status":"Linked"}
         if profile.get("steam_id64"):
             accounts["Steam"]={"name":profile.get("steam_display_name") or "Name unavailable","status":"Verified"}
         for i,(service,icon) in enumerate((("Steam","steam"),("Discord","discord"),("TrucksBook","trucksbook"),("Trucky","trucky"),("Drivers Hub","drivers-hub"))):
@@ -451,9 +458,16 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
         track_row((329,480,922,560),real_track)
         track_row((329,568,1083,650),race_track,race=True)
         panel((934,169,1083,251))
-        detail("verified-driver-shield",(942,184,39,48))
-        text(987,188,"LINKED A&T",12,CYAN,width=87)
-        metal(987,209,"DRIVER",16,width=87)
+        provider_linked=any(item.get("provider") in ("TrucksBook","Trucky")
+                            and item.get("status","").lower() in ("verified","linked")
+                            for item in profile.get("linked_accounts",[]))
+        if provider_linked:
+            detail("verified-driver-shield",(942,184,39,48))
+            text(987,188,"LINKED A&T",12,CYAN,width=87)
+            metal(987,209,"DRIVER",16,width=87)
+        else:
+            text(945,187,"CAREER RECORD",12,CYAN,width=129)
+            metal(945,208,"LINK UNVERIFIED",13,width=129)
         if profile.get("division"):
             draw.rounded_rectangle((44,612,314,635),4,fill="#071a28",outline=AMBER)
             centred_metal(49,617,profile["division"]+" DIVISION",12,260)
@@ -566,7 +580,7 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
         panel((519,128,1080,649))
         heading(527,134,545,"PATH TO IMMORTAL")
         text(880,138,"● REAL",11,CYAN,width=78)
-        text(967,138,"● RACE",11,AMBER,width=85)
+        text(958,138,"● RACE ×1.5",11,AMBER,width=109)
         for i,miles in enumerate(MILES):
             row,col=divmod(i,6)
             # All ranks share one cell size; centre the final four in the same grid.
@@ -619,11 +633,13 @@ def company_role(member, guild_id=None):
     if getattr(getattr(member,"guild",None),"owner_id",None) == member.id:
         return "OWNER / DRIVER"
     priorities = (
-        (("co owner", "chief operator", "chief operating", "coo", "co founder"), "CO-OWNER / DRIVER"),
-        (("owner", "owners", "chief executive", "ceo", "founder"), "OWNER / DRIVER"),
+        (("co owner", "chief operator", "chief operating", "coo"), "CO-OWNER / DRIVER"),
+        (("owner", "owners", "chief executive", "ceo"), "OWNER / DRIVER"),
         (("general manager", "general management"), "GENERAL MANAGER / DRIVER"),
         (("hr manager", "human resources manager", "human resource manager", "hr management"), "HR MANAGER / DRIVER"),
         (("recruitment manager", "recruitment management"), "RECRUITMENT MANAGER / DRIVER"),
+        (("dispatch transport manager", "transport dispatch manager", "dispatch and transport manager", "transport and dispatch manager", "dispatch manager", "transport manager"), "DISPATCH & TRANSPORT MANAGER / DRIVER"),
+        (("media manager", "media management"), "MEDIA MANAGER / DRIVER"),
         (("event manager", "events manager", "event management", "events management"), "EVENTS MANAGER / DRIVER"),
         (("night shift operations manager", "night shift operations", "night shift ops", "night shift manager"), "NIGHT SHIFT MANAGER / DRIVER"),
         (("operations manager", "operations management"), "OPERATIONS MANAGER / DRIVER"),
@@ -632,8 +648,13 @@ def company_role(member, guild_id=None):
         (("lead it support", "it support lead", "head of it"), "LEAD IT SUPPORT / DRIVER"),
         (("it support",), "IT SUPPORT / DRIVER"),
         (("management", "manager"), "MANAGEMENT / DRIVER"),
+        (("event team", "events team", "convoy control"), "EVENT TEAM / DRIVER"),
+        (("recruitment team", "recruiter"), "RECRUITMENT TEAM / DRIVER"),
+        (("dispatch team", "transport team"), "DISPATCH TEAM / DRIVER"),
         (("dispatcher",), "DISPATCHER / DRIVER"),
+        (("media team",), "MEDIA TEAM / DRIVER"),
         (("moderator", "moderators", "admin", "administrator"), "STAFF / DRIVER"),
+        (("co founder",), "CO-FOUNDER / DRIVER"),
     )
     names=[]
     for role in member.roles:

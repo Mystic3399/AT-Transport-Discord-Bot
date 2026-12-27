@@ -15,10 +15,11 @@ class StableLinkTests(unittest.TestCase):
         async def run():
             queries = []
             class Connection:
-                async def fetchval(self, sql, value):
+                async def fetchval(self, sql, value=None):
                     queries.append((sql, value))
                     if 'trucksbook_user_id = $1' in sql:
                         return {100: 42, 200: 43}.get(value)
+                    if "to_regclass" in sql: return False
                     return 999
                 async def fetch(self, sql, name):
                     if name == 'Mystical Custom': return [{'discord_user_id': 613036707863986236, 'trucksbook_user_id': None}]
@@ -34,7 +35,7 @@ class StableLinkTests(unittest.TestCase):
             self.assertEqual(await find('Mystic3399', 200), 43)
             self.assertEqual(await find('same name', 100), 42)
             self.assertIsNone(await find('same name', 300))
-            self.assertTrue(all('trucksbook_user_id = $1' in sql for sql, _ in queries))
+            self.assertTrue(all('trucksbook_user_id = $1' in sql or 'to_regclass' in sql for sql, _ in queries))
             self.assertEqual(await find('Legacy Name'), 999)
             self.assertEqual(await find('Legacy Name', 777), 999)
             self.assertEqual(await find('Mystic3399', 777), 613036707863986236)
@@ -67,7 +68,7 @@ class StableLinkTests(unittest.TestCase):
 class DividerPermissionTests(unittest.TestCase):
     def test_unmanageable_members_are_skipped_honestly(self):
         async def run():
-            ns = dict(NS, GUILD_ID=1, ROLE_CATEGORY_DIVIDERS={})
+            ns = dict(NS, GUILD_ID=1, ROLE_CATEGORY_DIVIDERS={}, welcome_access_system=SimpleNamespace(is_restricted=lambda _:False))
             sync = load_function('sync_member_role_category_dividers', ns)
             bot = SimpleNamespace(top_role=10, guild_permissions=SimpleNamespace(manage_roles=True))
             guild = SimpleNamespace(id=1, owner_id=42, me=bot, roles=[])

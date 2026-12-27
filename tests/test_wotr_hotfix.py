@@ -269,3 +269,42 @@ def test_trucksbook_routes_from_explicit_named_and_journey_fields():
     assert 'origin' not in NS['extract_trucksbook_job_from_embed'](embed)
     embed.data['fields'][0]['value']+='\nStatus: Cancelled'
     assert NS['extract_trucksbook_job_from_embed'](embed) is None
+
+def test_linked_production_webhooks_only_retain_authenticated_evidence_never_direct_credit():
+    from unittest.mock import AsyncMock, patch
+    import os
+    from datetime import datetime, timezone
+    import pending_driver_history_v2
+    async def run():
+        direct=AsyncMock()
+        find=AsyncMock()
+        retained=AsyncMock(return_value={'status':'retained','mileage_awarded':False})
+        ns=dict(NS,bot=SimpleNamespace(get_guild=lambda _:None,process_commands=AsyncMock()),
+                db_pool=object(),GUILD_ID=1,find_driver_link=find,record_real_job=direct)
+        handler=load_function('on_message',ns)
+        def message(webhook, job, *, author='https://trucksbook.eu/profile/100', unit='mil', stat='Real', distance=103, guild=1):
+            e=Embed(job,stat,distance)
+            e.data['author']['url']=author
+            e.data['fields'][0]['value']=e.data['fields'][0]['value'].replace(' mil',' '+unit)
+            return SimpleNamespace(webhook_id=webhook,channel=SimpleNamespace(id=22),
+                     guild=SimpleNamespace(id=guild),embeds=[e],created_at=datetime.now(timezone.utc))
+        env={'AT_V2_LINKED_TRUCKY_MILEAGE_ENABLED':'YES','AT_V2_PENDING_HISTORY_ENABLED':'YES',
+             'TRUCKSBOOK_WEBHOOK_ID':'9','TRUCKSBOOK_HISTORY_WEBHOOK_IDS':'9,10'}
+        with patch.dict(os.environ,env,clear=True),patch.object(pending_driver_history_v2,'record_pending_history',retained):
+            await handler(message(999,'101')) # foreign webhook rejected before evidence storage
+            await handler(message(9,'102',guild=2)) # wrong guild
+            await handler(message(9,'103'))
+            await handler(message(9,'103')) # durable record routine handles retry idempotently
+            await handler(message(10,'104',unit='km'))
+            await handler(message(10,'105',author='https://trucksbook.eu/profile/777'))
+            await handler(message(10,'106',author='https://evil.example/profile/100'))
+            await handler(message(10,'107',stat='Race'))
+        direct.assert_not_awaited()
+        find.assert_not_awaited()
+        assert [call.args[2] for call in retained.await_args_list]==['103','103','104','105','106','107']
+        evidence=[call.args[4] for call in retained.await_args_list]
+        assert evidence[2]['unit']=='km' # never interpreted as miles or directly awarded
+        assert retained.await_args_list[3].args[3]=='777'
+        assert retained.await_args_list[4].args[3] is None
+        assert evidence[-1]['stats_type']=='Race'
+    asyncio.run(run())

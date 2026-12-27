@@ -41,8 +41,8 @@ class RaceInventoryTests(unittest.TestCase):
                  row('124',game_id=2,max_speed_kmh=129),row('125',game_id=2,max_speed=132),
                  row('126',game_id=2,max_speed_kmh=131),row('127',game_id=2,max_speed_kmh=181)]
         result=summarize_pending_race(records,{'456'})
-        self.assertEqual(result['verified_pending_jobs'],1)
-        self.assertEqual(result['classification_pending_jobs'],3)
+        self.assertEqual(result['verified_pending_jobs'],2) # 131 km/h exceeds 81 mph
+        self.assertEqual(result['classification_pending_jobs'],2)
 
     def test_unregistered_accounts_are_stored_separately_without_inventing_ownership(self):
         result=summarize_pending_race([row()],set())

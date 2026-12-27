@@ -10,7 +10,7 @@ TR={'#':456,'Last Update':'2026-10-26T19:50:23','Started at':'2026-10-26T19:16:1
 class ExportAdapterTests(unittest.TestCase):
     def test_tb_explicit_speed_unit_and_distance(self):
         row=trucksbook_export_row(TB)
-        self.assertEqual((row['distance'],row['unit'],row['company_policy_classification']),('1234','mi','real'))
+        self.assertEqual((row['distance'],row['unit'],row['company_policy_classification']),('1234','mi',None)) # no provider classification column
         self.assertIsNone(row['provider_account_id']);self.assertFalse(row['ownership_verified'])
         self.assertIsNone(row['delivered_at'])
         self.assertIsNone(trucksbook_export_row({**TB,'Maximal reached speed':'82 mph'})['company_policy_classification'])

@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from unified_production_ledger_adapter_v2 import deliver_pending_progression, read_approved_progression_preflight
 
 class ProgressionDeliveryTests(unittest.IsolatedAsyncioTestCase):
@@ -33,7 +33,11 @@ class ProgressionDeliveryTests(unittest.IsolatedAsyncioTestCase):
         roles={40:object(),100:object()}
         member=SimpleNamespace(roles=[],add_roles=AsyncMock(),remove_roles=AsyncMock())
         guild=SimpleNamespace(get_member=lambda _:member,get_role=lambda role:roles.get(role))
-        ns={'ACHIEVEMENT_ROLES':[(40000,40,'Company Mods'),(100000,100,'100k')],
+        pool=MagicMock()
+        pool.acquire.return_value.__aenter__.return_value=object()
+        ns={'welcome_access_system':SimpleNamespace(is_restricted=lambda _:False),
+            'db_pool':pool,'account_unlink':SimpleNamespace(has_valid_tracking_link=AsyncMock(return_value=True)),
+            'ACHIEVEMENT_ROLES':[(40000,40,'Company Mods'),(100000,100,'100k')],
             'HALL_OF_FAME_ROLES':[],'get_hall_of_fame_tier':lambda _:None}
         exec(compile(ast.Module(body=[fn],type_ignores=[]),'bot.py','exec'),ns)
         await ns['sync_member_permanent_roles'](guild,123,100000,company_mods_eligible=False)
