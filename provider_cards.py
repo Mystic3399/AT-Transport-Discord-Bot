@@ -151,7 +151,8 @@ def archived_trucky_rows(archives,user,account_id):
 
 async def source_record(conn,user,source,status):
     account=status[source]
-    if source=='haulmp':return {**account,'mileage':None,'note':'Miles Driven only; no Real/Race distinction. Verified HaulMP tracking scope is unavailable.'}
+    if source=='haulmp':return {**account,'mileage':None,'note':('A&T roster member confirmed. Mileage tracking: Not connected (secure API unavailable). Miles Driven only; no Real/Race distinction.'
+        if account['status']=='Selected — review pending' else 'Miles Driven only; no Real/Race distinction. Verified HaulMP tracking scope is unavailable.')}
     if account['status']!='Verified':return {**account,'mileage':None,'note':'Mileage withheld pending independent ownership and membership verification.'}
     if source=='trucksbook':
         rows=await conn.fetch("""SELECT 'trucksbook' AS provider,p.job_id,p.discord_user_id,p.accepted_distance AS miles,
@@ -229,7 +230,7 @@ def render(name,source,record,back=False):
     d.rounded_rectangle((16,16,1184,664),32,outline=accent,width=3)
     logo=ImageOps.contain(Image.open(ROOT/'assets/tachograph/company-logo.webp').convert('RGBA'),(180,78));img.paste(logo,(48,32),logo)
     txt(250,40,label.upper()+' • PRIVATE SOURCE HISTORY',34,accent);txt(250,95,name,28)
-    txt(54,160,record['status'],27,accent)
+    txt(54,160,'A&T MEMBER CONFIRMED' if source=='haulmp' and record['status']=='Selected — review pending' else record['status'],27,accent)
     data=record.get('mileage')
     if data:
         for i,j in enumerate(data['history'][:6]):

@@ -45,7 +45,8 @@ def test_pending_trucky_and_haulmp_never_render_supplied_unverified_amount():
         strings=[str(call.args[2]) for call in fit.call_args_list]
         assert '987,654,321' not in strings
         assert 'UNAVAILABLE' in strings
-        assert 'REVIEW PENDING' in strings
+        assert 'A&T MEMBER CONFIRMED' in strings
+        assert 'TRACKING NOT CONNECTED' in strings
 
 
 def test_all_provider_cards_render_at_expected_dimensions():
@@ -58,3 +59,18 @@ def test_all_provider_cards_render_at_expected_dimensions():
             'driver_number':17,'country_code':'GB','role':'DEMO ONLY'}
     with Image.open(art.render_master('Demo Driver',master)) as img:
         assert img.size==(1584,993)
+
+def test_haulmp_roster_found_has_no_verified_tick_and_combined_has_separate_tracking_status():
+    draw=Mock()
+    with patch.object(art,'fit',Mock()) as fit:
+        art._status(draw,(0,0,200,48),'Selected — review pending')
+        draw.line.assert_not_called()
+        assert fit.call_args.args[2]=='MEMBER CONFIRMED'
+    master={'real':Decimal(39999),'race':Decimal('59999.99'),
+            'connections':{'HaulMP':'Selected — review pending'},'role':'DEMO ONLY'}
+    with patch.object(art,'fit',wraps=art.fit) as fit:
+        with Image.open(art.render_master('Demo Driver',master)) as img:
+            assert img.size==(1584,993)
+        strings=[str(call.args[2]) for call in fit.call_args_list]
+        assert 'MEMBER CONFIRMED' in strings and 'NOT CONNECTED' in strings
+        assert 'VERIFIED' not in strings

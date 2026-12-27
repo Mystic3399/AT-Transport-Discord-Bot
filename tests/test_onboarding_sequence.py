@@ -175,3 +175,15 @@ async def test_reopened_existing_driver_and_same_room_freeze():
         db.execute.assert_not_awaited()
         legacy_completion.clear()
         assert await seq.select(db,42,10,['haulmp'],v)
+
+def test_haulmp_membership_presentation_keeps_secure_finish_gate():
+    v=view(tb='Verified',skipped=('trucky',),verified_sources=('trucksbook',),number=7)
+    v['haulmp_requested']=True
+    assert seq.stage(v)==6
+    description=flow.instruction(v).description
+    assert '**HaulMP:** A&T member confirmed' in description
+    assert 'Mileage tracking' in description or 'mileage tracking' in description
+    assert 'Not connected (secure API unavailable)' in description
+    assert 'ownership pending' not in description
+    v['verified_sources']=()
+    assert seq.stage(v)==5 and not seq.can_confirm(v)

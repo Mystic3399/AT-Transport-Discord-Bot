@@ -153,22 +153,24 @@ def sequence_instruction(view):
         return panel('🌐 STEP 4 OF 6 • HaulMP (optional)',
             '**1.** Sign in to your own HaulMP account and join A&T.\n'
             '**2.** Tap **Enter HaulMP username** if shown, or copy this command and add your exact username or official forum profile URL after a space:\n```\n!haulmp\n```\n'
-            '**3.** The bot checks your exact username against the public A&T roster. Ownership verification remains pending until a supported identity API is available.\n\n'
+            '**3.** The bot checks your exact username against the public A&T roster. Mileage tracking will require a secure account-linking API.\n\n'
             'A username or forum link alone cannot verify identity or award mileage. Do not use HaulMP? Type `!skip`.')
     labels={'trucksbook':'TrucksBook','trucky':'Trucky','haulmp':'HaulMP'}
     rows=[]
     for provider in onboarding_sequence.ORDER:
         status=view.get('accounts',{}).get(provider,{}).get('status','Not linked')
         if provider=='haulmp':
-            status='Verified' if view.get('haulmp_verified') else 'Membership found — ownership pending' if view.get('haulmp_requested') else status
+            status='Verified' if view.get('haulmp_verified') else 'A&T member confirmed' if view.get('haulmp_requested') else status
         if (provider in view.get('skipped_sources',()) or (view.get('selected_sources') is not None and provider not in view['selected_sources'])) and status.lower()=='not linked':status='Skipped'
         rows.append(f'**{labels[provider]}:** {status}')
+        if provider=='haulmp' and view.get('haulmp_requested') and not view.get('haulmp_verified'):
+            rows.append('**HaulMP mileage tracking:** Not connected (secure API unavailable).')
     details='\n'.join(rows)+'\n\n'
     if step==5:
         if onboarding_sequence.can_reserve_number(view):
             details+='Your verified source is ready. Copy this command to reserve your unique driver number:\n```\n$getnumber\n```\n No Driver role is granted yet.'
         else:
-            details+='At least one independently verified provider is needed before reserving a driver number. Linked or HaulMP ownership pending is not yet enough. You can add a source via `!providers` without disconnecting existing accounts.'
+            details+='At least one independently verified provider is needed before reserving a driver number. Membership-only checks do not qualify until a tracking account is securely connected. You can add a source via `!providers` without disconnecting existing accounts.'
         return panel('🔢 STEP 5 OF 6 • Reserve driver number (required)',details)
     details+=f"**Assigned driver number:** {view['assigned_driver_number']:03d}\n\n"
     details+='Check your accounts, then copy:\n```\n!finishlinking\n```\nOnly this final command can complete onboarding and grant Driver role. You can add accounts later via /register.'

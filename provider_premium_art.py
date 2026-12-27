@@ -19,7 +19,7 @@ STATUS = {
     'Verified': ('VERIFIED', '#70F1B7'),
     'Connected': ('CONNECTED', '#8ADFFF'),
     'Linked — verification pending': ('LINKED / PENDING', '#FFE09A'),
-    'Selected — review pending': ('REVIEW PENDING', '#FFE09A'),
+    'Selected — review pending': ('A&T MEMBER CONFIRMED', '#FFE09A'),
     'Pending verification': ('PENDING', '#FFE09A'),
     'Not linked': ('NOT LINKED', '#C3CED7'),
     'Status unavailable': ('UNAVAILABLE', '#C3CED7'),
@@ -67,6 +67,8 @@ def flag(img, box, code):
 
 def _status(draw, box, status):
     label, colour = STATUS.get(status, ('UNAVAILABLE', '#C3CED7'))
+    if status=='Selected — review pending' and box[2]-box[0]<220:
+        label='MEMBER CONFIRMED'
     # Exact verified status only gets a geometric checkmark. Liberation Sans
     # lacks a glyph for it; drawing the mark avoids a tofu box.
     if status == 'Verified':
@@ -197,7 +199,7 @@ def render_source(name, source, record):
         # Never infer company/Combined HaulMP miles from public roster totals.
         driven = record.get('haulmp_miles_driven') if record.get('status') == 'Verified' else None
         _number_box(d, (806,500,1233,587), driven, accent, 67)
-        caption = 'SOURCE MILEAGE ONLY' if driven is not None else 'SCOPE / TRACKING PENDING'
+        caption = 'SOURCE MILEAGE ONLY' if driven is not None else 'TRACKING NOT CONNECTED' if record.get('status') == 'Selected — review pending' else 'TRACKING UNAVAILABLE'
         fit(d, (829,620,1196,650), caption, size=23, fill=accent)
         d.rounded_rectangle((1178,795,1512,837), radius=10, fill='#052723')
         _status(d, (1182,796,1508,835), record.get('status'))
@@ -232,7 +234,10 @@ def render_master(name, record):
     fit(d, (615,384,985,461), label, size=36)
     _number_box(d, (446,596,617,668), record['real'], '#7ADDFF', 48)
     _number_box(d, (637,596,820,668), record['race'], '#FFD58A', 48)
-    _number_box(d, (839,596,1009,668), None, '#83F3B6', 40)
+    if record['connections'].get('HaulMP')=='Selected — review pending':
+        fit(d, (839,596,1009,668), 'NOT CONNECTED', size=24, fill='#83F3B6')
+    else:
+        _number_box(d, (839,596,1009,668), None, '#83F3B6', 40)
     for i, label in enumerate(('Steam','Discord','TrucksBook','Trucky','HaulMP','Drivers Hub')):
         y = 329+i*63
         _status(d, (1341,y,1535,y+48), record['connections'].get(label, 'Status unavailable'))

@@ -77,7 +77,7 @@ async def test_real_haulmp_entry_own_channel_and_pending_no_role():
         lookup.return_value=match
         await cmd(ctx,'https://forum.haulmp.com/u/example');request.assert_awaited_once_with(cmd.__globals__['db_pool'],42,9,match)
         refresh.assert_awaited_once_with(42)
-    assert 'does not verify identity' in ctx.reply.await_args.args[0]
+    assert ctx.reply.await_args.args[0]=='✅ A&T HaulMP membership confirmed. Mileage tracking will activate once a secure account-linking API is available.'
 
 def view(verified=True,number=None):
     return {'steam_status':'Verified','accounts':{'trucksbook':{'status':'Verified' if verified else 'Linked'},'trucky':{'status':'Not Linked'}},

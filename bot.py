@@ -676,8 +676,8 @@ async def refresh_unified_registration(discord_user_id):
                 details += f" (ID {account['account_id']})"
             embed.add_field(name=f"{label} — {account['status']}", value=details or "No account linked", inline=False)
         if view.get("haulmp_requested"):
-            embed.add_field(name="HaulMP — verified" if view.get("haulmp_verified") else "HaulMP — ownership pending",
-                value="Identity reviewed; tracking scope separately checked." if view.get("haulmp_verified") else "A&T public roster membership found. No confirmed mileage connection yet.",inline=False)
+            embed.add_field(name="HaulMP — verified" if view.get("haulmp_verified") else "HaulMP — A&T member confirmed",
+                value="Identity reviewed; tracking scope separately checked." if view.get("haulmp_verified") else "Mileage tracking: Not connected (secure API unavailable).",inline=False)
         embed.set_footer(text="Linked records your chosen provider account. Verified requires ownership evidence. Mileage is processed separately.")
         message_id = session.get("verification_message_id")
         message = None
@@ -9686,7 +9686,7 @@ async def select_haulmp_onboarding(ctx,haulmp_id:str=None):
         await ctx.reply("HaulMP roster check is unavailable right now. No selection has been recorded. Retry later or use `!skip`.",mention_author=False);return
     if not await provider_cards.request_haulmp(db_pool,ctx.author.id,ctx.channel.id,match):
         await ctx.reply("Could not record the roster match. Check your own registration room and verified Steam identity, then retry.",mention_author=False);return
-    await ctx.reply("A&T HaulMP roster membership found. Account ownership verification is still pending until a supported automatic identity API is available. This does not verify identity, award mileage or grant roles; follow the next step if another provider is verified.",mention_author=False)
+    await ctx.reply("✅ A&T HaulMP membership confirmed. Mileage tracking will activate once a secure account-linking API is available.",mention_author=False)
     await refresh_unified_registration(ctx.author.id)
 
 
@@ -10532,7 +10532,9 @@ async def myregistration(ctx):
             lines.append(label)
         if view.get('onboarding_sequence'):
             import onboarding_sequence as sequence
-            lines.append("HaulMP: "+("Verified" if view.get('haulmp_verified') else "Membership found — ownership pending" if view.get('haulmp_requested') else "Not linked"))
+            lines.append("HaulMP: "+("Verified" if view.get('haulmp_verified') else "A&T member confirmed" if view.get('haulmp_requested') else "Not linked"))
+            if view.get('haulmp_requested') and not view.get('haulmp_verified'):
+                lines.append("HaulMP mileage tracking: Not connected (secure API unavailable).")
             if 'selected_sources' in view:
                 selection=view.get('selected_sources')
                 lines.append("Selected platforms: "+("Choose via !providers" if selection is None else ", ".join(selection) or "None"))
