@@ -43,7 +43,7 @@ def proposal(tb,tr):
     except (ValueError,KeyError,TypeError,ArithmeticError):
         return None
 
-async def inspect_raw(guild,channels,target_id,account,miles,posted,parse,account_id,source_allowed,channel_game):
+async def inspect_raw(guild,channels,target_id,account,miles,posted,parse,account_id,source_allowed,channel_game,*,return_source=False):
     """Search only the exact owner/provider job in a bounded original-source window."""
     if posted is None:return None
     for channel_id in channels:
@@ -61,6 +61,9 @@ async def inspect_raw(guild,channels,target_id,account,miles,posted,parse,accoun
                     from world_of_trucks_policy_v2 import classify_event_mileage
                     if classify_event_mileage('trucksbook',parsed.get('statistics')) is None:continue
                     if all(parsed.get(k) for k in ('game','origin','destination','cargo')):
+                        if return_source:
+                            return dict(message=msg,parsed=parsed,account_id=account_id(embed.to_dict()),
+                                        driver_label=(embed.to_dict().get("author") or {}).get("name"))
                         return dict(game=parsed['game'],origin=parsed['origin'],destination=parsed['destination'],cargo=parsed['cargo'])
         except Exception:
             continue

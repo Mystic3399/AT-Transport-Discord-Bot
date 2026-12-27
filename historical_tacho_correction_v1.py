@@ -38,9 +38,9 @@ def encode(value):
     return json.dumps(value,sort_keys=True,default=str)
 
 
-def projection(before):
-    tb_removed=sum((tb for _,_,tb,tr in PAIRS if tr>tb),Decimal(0))
-    tr_removed=sum((tr for _,_,tb,tr in PAIRS if tb>=tr),Decimal(0))
+def projection(before,pairs=PAIRS):
+    tb_removed=sum((tb for _,_,tb,tr in pairs if tr>tb),Decimal(0))
+    tr_removed=sum((tr for _,_,tb,tr in pairs if tb>=tr),Decimal(0))
     baseline=Decimal(str(before["baseline"]))
     ledger=Decimal(str(before["trucky_real"]))
     real=Decimal(str(before["profile_real"]))
@@ -53,7 +53,7 @@ def projection(before):
         exact_real_before=str(baseline+ledger),exact_real_after=str(after),
         real_before=int(real),real_after=int(after.to_integral_value(rounding=ROUND_FLOOR)),
         baseline_after=int(baseline-tb_removed),trucky_real_after=str(ledger-tr_removed),
-        race_miles=str(before["race"]),jobs_removed=len(PAIRS))
+        race_miles=str(before["race"]),jobs_removed=len(pairs))
 
 
 def select_proven_tb_source(rows,account,distance,trucky):
@@ -89,7 +89,7 @@ def select_proven_tb_source(rows,account,distance,trucky):
     return matched
 
 
-async def plan_locked(conn,user):
+async def plan_locked(conn,user,pairs=PAIRS):
     from trucky_linked_allocation_v2 import vault_candidate
     from unified_job_matching_v2 import is_candidate_duplicate
     facts=await conn.fetchrow("""
@@ -101,7 +101,7 @@ async def plan_locked(conn,user):
       WHERE p.discord_user_id=$1 FOR UPDATE OF p,b,t
     """,user)
     if not facts: raise ValueError("Missing canonical owner totals")
-    before=dict(facts);after=projection(before)
+    before=dict(facts);after=projection(before,pairs)
     ledger_total=await conn.fetchval("""SELECT COALESCE(SUM(miles),0) FROM unified_v2_production_credit_ledger
        WHERE provider='trucky' AND discord_user_id=$1 AND mileage_type='real'""",user)
     if Decimal(ledger_total)!=Decimal(before["trucky_real"]):
@@ -109,12 +109,15 @@ async def plan_locked(conn,user):
     links=await conn.fetch("""SELECT provider,provider_account_id,verified_at IS NOT NULL verified
       FROM unified_provider_links WHERE discord_user_id=$1 AND provider IN ('trucksbook','trucky') FOR SHARE""",user)
     link={r["provider"]:r for r in links}
-    if set(link)!={"trucksbook","trucky"} or not link["trucky"]["verified"]:
-        raise ValueError("Required retained provider bindings unavailable")
-    tb_account=link["trucksbook"]["provider_account_id"]
+    if "trucky" not in link or not link["trucky"]["verified"]:
+        raise ValueError("Required retained Trucky binding unavailable")
+    legacy=await conn.fetchval("SELECT trucksbook_user_id::text FROM driver_links WHERE discord_user_id=$1",user)
+    tb_account=link.get("trucksbook",{}).get("provider_account_id") or legacy
+    if not tb_account or (legacy and str(legacy)!=str(tb_account)):
+        raise ValueError("Required retained TrucksBook binding conflicts or is absent")
     tr_account=link["trucky"]["provider_account_id"]
     proof=[];original=[];loser_ids=[]
-    for tb_id,tr_id,tb_m,tr_m in PAIRS:
+    for tb_id,tr_id,tb_m,tr_m in pairs:
         pair=await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM automatic_linked_journey_pairs_v2
           WHERE trucksbook_job_id=$1 OR trucky_job_id=$2)""",tb_id,tr_id)
         suppressed=await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM unified_v2_production_mileage_decisions
@@ -162,21 +165,29 @@ async def apply_exact(pool,guild,approved):
     if len(owners)!=1 or owners[0].id!=guild.owner_id:
         return {"status":"owner_not_unique_or_not_guild_owner"}
     user=owners[0].id
+    return await _apply_pair_batch(pool,user,BATCH,PAIRS)
+
+
+async def _apply_pair_batch(pool,user,batch,pairs):
+    # Only called by exact-batch, environment-approved entry points.
+    from trucky_linked_allocation_v2 import activation_allowed
+    from unified_production_mileage_gate_v2 import read_only_database_fingerprint
+    if not activation_allowed():return {"status":"release_not_approved"}
     async with pool.acquire() as conn:
         if await read_only_database_fingerprint(conn)!=os.getenv("AT_V2_LINKED_MILEAGE_DATABASE_SHA256"):
             return {"status":"database_identity_mismatch"}
         async with conn.transaction(isolation="serializable"):
             await conn.execute("SELECT pg_advisory_xact_lock($1)",user)
             await conn.execute(SCHEMA)
-            prior=await conn.fetchrow("SELECT discord_user_id,after_totals FROM historical_tacho_correction_archive_v1 WHERE batch_id=$1",BATCH)
+            prior=await conn.fetchrow("SELECT discord_user_id,after_totals FROM historical_tacho_correction_archive_v1 WHERE batch_id=$1",batch)
             if prior:
                 if prior["discord_user_id"]!=user:raise ValueError("Existing correction belongs to another account")
                 return {"status":"already_applied","after":unpack(prior["after_totals"])}
-            before,after,proof,original,loser_ids=await plan_locked(conn,user)
+            before,after,proof,original,loser_ids=await plan_locked(conn,user,pairs)
             await conn.execute("""INSERT INTO historical_tacho_correction_archive_v1
               (batch_id,discord_user_id,approved_scope,evidence,before_totals,after_totals,original_legs,pair_ids)
               VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8::jsonb)""",
-              BATCH,user,BATCH,encode(proof),encode(before),encode(after),encode(original),encode([(p["tb_id"],p["trucky_id"]) for p in proof]))
+              batch,user,batch,encode(proof),encode(before),encode(after),encode(original),encode([(p["tb_id"],p["trucky_id"]) for p in proof]))
             from automatic_linked_mileage_v2 import mark_suppressed
             for item in proof:
                 await conn.execute("""INSERT INTO automatic_linked_journey_pairs_v2
@@ -189,7 +200,7 @@ async def apply_exact(pool,guild,approved):
             # the active effective ledger. Source vault and audit remain intact.
             moved=await conn.fetch("""DELETE FROM unified_v2_production_credit_ledger
                WHERE provider='trucky' AND discord_user_id=$1 AND mileage_type='real'
-                 AND provider_job_id=ANY($2::text[]) RETURNING provider_job_id""",user,loser_ids)
+                 AND provider_job_id=ANY($2::text[]) RETURNING provider_job_id""",user,loser_ids) if loser_ids else []
             if {r["provider_job_id"] for r in moved}!=set(loser_ids):
                 raise ValueError("Exact active ledger exclusions did not complete")
             await conn.execute("""UPDATE unified_v2_production_mileage_baselines SET trucksbook_real_miles=$2

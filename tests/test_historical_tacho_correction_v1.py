@@ -48,3 +48,21 @@ async def test_no_approval_or_saved_batch_never_repeat_correction(monkeypatch):
         plan.assert_not_awaited()
         assert len(conn.execute.await_args_list)==2
         assert all("DELETE" not in a.args[0] and "UPDATE" not in a.args[0] for a in conn.execute.await_args_list)
+
+
+def test_additional_exact_one_pair_projection_uses_existing_canonical_convention():
+    from company_verified_pair_correction_v1 import PAIR
+    result=correction.projection(dict(baseline=56467,trucky_real="15059.6951304384",profile_real=71526,race="3015.5143959277"),(PAIR,))
+    assert result['tb_removed']=='418'
+    assert result['trucky_removed']=='0'
+    assert result['real_after']==71108
+    assert result['exact_real_after']=='71108.6951304384'
+    assert result['race_miles']=='3015.5143959277'
+    assert result['jobs_removed']==1
+
+@pytest.mark.asyncio
+async def test_second_batch_requires_exact_approval():
+    from company_verified_pair_correction_v1 import apply
+    pool=MagicMock()
+    assert (await apply(pool,None,None,None,None,None,None,""))['status']=='approval_missing'
+    pool.acquire.assert_not_called()
