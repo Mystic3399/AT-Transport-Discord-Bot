@@ -66,10 +66,39 @@ async def inspect_raw(guild,channels,target_id,account,miles,posted,parse,accoun
             continue
     return None
 
+async def read_only_tb_identity(conn,user,account):
+    """Verify stable historical binding without row locks or active-status requirement.
+
+    A formerly active member's independently verified, conflict-free numeric
+    binding can prove an old credit. Mere self-entered or routing-only links do
+    not prove account ownership and remain held. This SELECT never grants
+    membership, changes registration, or locks provider rows.
+    """
+    if not str(account or "").isascii() or not str(account or "").isdigit() or int(account)<=0:
+        return False
+    return bool(await conn.fetchval("""
+        SELECT NOT EXISTS(SELECT 1 FROM driver_links d WHERE
+            (d.discord_user_id=$1 AND d.trucksbook_user_id IS NOT NULL AND d.trucksbook_user_id::text<>$2)
+             OR (d.discord_user_id<>$1 AND d.trucksbook_user_id::text=$2))
+          AND NOT EXISTS(SELECT 1 FROM unified_provider_links l WHERE l.provider='trucksbook' AND
+            ((l.discord_user_id=$1 AND l.provider_account_id<>$2) OR (l.discord_user_id<>$1 AND l.provider_account_id=$2)))
+          AND (
+            EXISTS(SELECT 1 FROM driver_links d WHERE d.discord_user_id=$1 AND d.trucksbook_user_id::text=$2
+               AND d.trucksbook_name<>('__unlinked_driver_'||d.discord_user_id::text||'__'))
+            OR EXISTS(SELECT 1 FROM unified_provider_links l WHERE l.discord_user_id=$1
+               AND l.provider='trucksbook' AND l.provider_account_id=$2 AND l.verified_at IS NOT NULL)
+            OR EXISTS(SELECT 1 FROM unified_provider_claims c WHERE c.discord_user_id=$1
+               AND c.provider='trucksbook' AND c.provider_account_id=$2 AND c.status='approved'
+               AND c.ownership_confirmed=TRUE AND c.membership_confirmed=TRUE
+               AND c.ownership_evidence_kind='trucksbook_staff_reviewed_profile_steam_mapping'
+               AND c.reviewed_at IS NOT NULL AND c.reviewed_by IS NOT NULL)
+          )
+    """,user,str(account)))
+
+
 async def run(pool,guild,channels,parse,account_id,source_allowed,channel_game,membership):
     global _done
     if _done or os.getenv("AT_V2_COMPANY_DUPLICATE_DRY_RUN")!="YES":return
-    from mileage_audit_confirmation_v2 import audit_account_matches
     from trucky_linked_allocation_v2 import vault_candidate
     async with pool.acquire() as conn:
         async with conn.transaction(readonly=True,isolation="repeatable_read"):
@@ -110,8 +139,7 @@ async def run(pool,guild,channels,parse,account_id,source_allowed,channel_game,m
                     account=v['provider_account_id']
                     key=(uid,account)
                     if key not in identity:
-                        identity[key]=(str(account or '').isdigit() and await audit_account_matches(
-                            conn,dict(discord_user_id=uid,source_provider_account_id=account)))
+                        identity[key]=await read_only_tb_identity(conn,uid,account)
             balances={}
             for uid in {e['discord_user_id'] for e in edges}:
                 row=await conn.fetchrow("""SELECT p.real_miles,b.trucksbook_real_miles baseline,t.combined_real_miles trucky_real,
