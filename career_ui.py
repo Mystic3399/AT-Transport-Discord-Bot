@@ -10,7 +10,7 @@ class CareerView(discord.ui.View):
         super().__init__(timeout=600)
         self.data,self.viewer_id,self.mode,self.page=data,viewer_id,'all',0
         self.themed=themed
-        self.selector=discord.ui.Select(placeholder='All deliveries',options=[discord.SelectOption(label=label,value=value) for label,value in [('All deliveries','all'),('Real deliveries','real'),('Race deliveries','race'),('ETS2 deliveries','ETS2'),('ATS deliveries','ATS')]],row=0)
+        self.selector=discord.ui.Select(placeholder='All deliveries',options=[discord.SelectOption(label=label,value=value) for label,value in [('All deliveries','all'),('Real deliveries','real'),('Race deliveries','race'),('ETS2 deliveries','ETS2'),('ATS deliveries','ATS'),('TrucksBook deliveries','TrucksBook'),('Trucky deliveries','Trucky')]],row=0)
         self.selector.callback=self.filter_changed
         self.add_item(self.selector)
         self.previous=discord.ui.Button(label='Previous',style=discord.ButtonStyle.secondary,row=1)
@@ -24,7 +24,7 @@ class CareerView(discord.ui.View):
         await interaction.response.send_message('Open Career Details from the driver card to start your own view.',ephemeral=True)
         return False
     def rows(self):
-        return [r for r in self.data['deliveries'] if self.mode=='all' or r['type']==self.mode or r['game']==self.mode]
+        return [r for r in self.data['deliveries'] if self.mode=='all' or r['type']==self.mode or r['game']==self.mode or r['provider']==self.mode]
     def sync_buttons(self):
         self.previous.disabled=self.page==0
         self.next.disabled=(self.page+1)*5>=len(self.rows())

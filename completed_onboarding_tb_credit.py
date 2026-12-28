@@ -12,7 +12,7 @@ def enabled():
             and os.getenv("RAILWAY_SERVICE_ID") == "73f8817c-36be-423a-b68b-b457232cfcfd"
             and os.getenv("AT_V2_ISOLATED_STAGING") != "YES")
 
-async def completed_owner(conn, account=None, user=None):
+async def completed_owner(conn, account=None, user=None, *, readonly=False):
     """Resolve only an explicitly confirmed, current, conflict-free account."""
     if not enabled() or (account is None and user is None):
         return None
@@ -53,8 +53,7 @@ async def completed_owner(conn, account=None, user=None):
                AND other.status='completed'
                AND other.trucksbook_user_id::text=l.provider_account_id
           )
-        FOR SHARE OF l,c,p,r,s,v
-    """, account, user)
+    """ + ("" if readonly else " FOR SHARE OF l,c,p,r,s,v"), account, user)
     return dict(rows[0]) if len(rows) == 1 else None
 
 

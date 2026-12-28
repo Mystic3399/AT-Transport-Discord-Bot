@@ -10,6 +10,7 @@ from career_details import delivery
 from trucky_linked_allocation_v2 import vault_candidate
 SOURCES={'combined':('Combined','#00D8FF'),'trucksbook':('TrucksBook','#67A8FF'),'trucky':('Trucky','#FF7859'),'haulmp':('HaulMP','#39DCAB')}
 ROOT=Path(__file__).resolve().parent
+TB_TRACKING_LINKED='A&T tracking linked'
 SCHEMA="""CREATE TABLE IF NOT EXISTS driver_haulmp_intent (
  discord_user_id BIGINT PRIMARY KEY,verification_channel_id BIGINT NOT NULL,
  requested_haulmp_id TEXT,requested_haulmp_handle TEXT,requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -131,9 +132,27 @@ async def accounts(conn,user):
     for r in claims:
         if r['provider'] in result and result[r['provider']]['id'] is None:
             result[r['provider']]={'status':'Pending verification','id':r['provider_account_id'],'name':r['provider_display_name']}
-    if await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM driver_links WHERE discord_user_id=$1
-       AND trucksbook_name<>('__unlinked_driver_'||discord_user_id::text||'__'))""",user) and result['trucksbook']['id'] is None:
-        result['trucksbook']['status']='Linked — verification pending'
+    # Existing company-confirmed tracking is not independent provider identity
+    # proof. Preserve it as a distinct status and never promote a bare claim.
+    if result['trucksbook']['status']!='Verified':
+        from completed_onboarding_tb_credit import completed_owner
+        confirmed=await completed_owner(conn,user=user,readonly=True)
+        legacy=await conn.fetchrow("""SELECT d.trucksbook_user_id::text AS account,d.trucksbook_name AS name
+          FROM driver_links d WHERE d.discord_user_id=$1 AND d.trucksbook_user_id>0
+          AND d.trucksbook_name<>('__unlinked_driver_'||d.discord_user_id::text||'__')
+          AND NOT EXISTS(SELECT 1 FROM unified_driver_profiles p WHERE p.discord_user_id=$1 AND p.status='suspended')
+          AND NOT EXISTS(SELECT 1 FROM driver_links o WHERE o.discord_user_id<>$1 AND o.trucksbook_user_id=d.trucksbook_user_id)
+          AND NOT EXISTS(SELECT 1 FROM unified_provider_links l WHERE l.provider='trucksbook' AND
+            ((l.discord_user_id=$1 AND l.provider_account_id<>d.trucksbook_user_id::text)
+            OR (l.discord_user_id<>$1 AND l.provider_account_id=d.trucksbook_user_id::text)))
+          AND NOT EXISTS(SELECT 1 FROM unified_provider_claims c WHERE c.provider='trucksbook'
+            AND c.status IN ('approved','pending') AND
+            ((c.discord_user_id=$1 AND c.provider_account_id<>d.trucksbook_user_id::text)
+            OR (c.discord_user_id<>$1 AND c.provider_account_id=d.trucksbook_user_id::text)))""",user)
+        account=confirmed['provider_account_id'] if confirmed else legacy['account'] if legacy else None
+        if account and result['trucksbook']['id'] in (None,account):
+            result['trucksbook']={'status':TB_TRACKING_LINKED,'id':account,
+                 'name':result['trucksbook']['name'] or (legacy['name'] if legacy else None)}
     if await haulmp_requested(conn,user):
         result['haulmp']['status']='Selected — review pending'
         import haulmp_link_review as review
@@ -214,7 +233,7 @@ async def source_record(conn,user,source,status):
               if report_enabled else 'A&T roster member confirmed. Mileage tracking: Not connected (secure API unavailable). Miles Driven only; no Real/Race distinction.'
               if account['status']=='Selected — review pending' else 'Miles Driven only; no Real/Race distinction. Verified HaulMP tracking scope is unavailable.')
         return {**account,'mileage':None,'note':note,'haulmp_public_reporting_active':report_enabled}
-    if account['status']!='Verified':return {**account,'mileage':None,'note':'Mileage withheld pending independent ownership and membership verification.'}
+    if account['status']!='Verified' and not (source=='trucksbook' and account['status']==TB_TRACKING_LINKED):return {**account,'mileage':None,'note':'Mileage withheld pending independent ownership and membership verification.'}
     if source=='trucksbook':
         rows=await conn.fetch("""SELECT 'trucksbook' AS provider,p.job_id,p.discord_user_id,p.accepted_distance AS miles,
         'real' AS mileage_type,p.processed_at AS delivered_at,e.source_payload,e.provider_account_id AS event_account,history.source_history
@@ -224,6 +243,23 @@ async def source_record(conn,user,source,status):
          'destination',h.evidence->'destination','game',h.evidence->'game','cargo',h.evidence->'cargo')) source_history
          FROM pending_provider_job_history_v2 h WHERE h.provider='trucksbook' AND h.provider_job_id=p.job_id AND h.source_kind='verified_webhook_source') history ON TRUE
         WHERE p.discord_user_id=$1 AND p.accepted_distance>0 AND LOWER(p.statistics) LIKE 'real%'""",user)
+        if account['status']==TB_TRACKING_LINKED:
+            # A&T-owned processed_jobs are already credited to this Discord
+            # driver, not imported from a claimed external account. Show those
+            # accepted amounts without changing the mileage ledger. Never expose
+            # uncertain external route/cargo metadata.
+            own=[]
+            for r in rows:
+                row=dict(r)
+                if row['discord_user_id']!=user:continue
+                if not trusted_tb_source(row,account['id']):
+                    row['source_payload']=None
+                    row['source_history']=None
+                    row['event_account']=None
+                own.append(row)
+            result=project(own)
+            note='A&T credited TrucksBook jobs only; independent provider ownership pending.'
+            return {**account,'mileage':result,'scope':'at_credited','note':note}
         result=project([dict(r) for r in rows if trusted_tb_source(dict(r),account['id'])])
         note='Verified accepted Real source records only; historical totals without account evidence excluded.'
     else:

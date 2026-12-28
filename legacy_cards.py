@@ -154,6 +154,7 @@ def _country(img, record, box, flagbox=None, align="left"):
 def _status(status):
     if status=="Selected — review pending":return "MEMBER CONFIRMED",GOLD
     if status=="Linked — verification pending":return "LINKED / PENDING",GOLD
+    if status=="A&T tracking linked":return "TRACKING LINKED",BLUE
     if status=="Verified":return "VERIFIED",GREEN
     return STATUS.get(status,("UNAVAILABLE",MUTED))
 
@@ -207,7 +208,8 @@ def render_master(name,record):
     _text(img,(1210,932,1496,961),"MODS MILEAGE TARGET MET" if record.get("eligible_mileage") else "MODS: 40K COMBINED REAL OR 60K TRUCKY RACE",18,colour=GOLD,sans=True,min_size=11)
     return output(img)
 
-def _source_data(record):return record.get("mileage") if record.get("status")=="Verified" else None
+def _source_data(record):
+    return record.get("mileage") if record.get("status")=="Verified" or (record.get("status")=="A&T tracking linked" and record.get("scope")=="at_credited") else None
 
 def render_source(name,source,record):
     img=_base(source,"front")
@@ -226,7 +228,7 @@ def render_source(name,source,record):
         _rank_art(img,(1281,557,1515,750),record.get("race_rank"),True)
         _text(img,(359,767,674,845),_num(data.get("real") if data else None),104,metal=True,italic=True,numbers=True)
         _text(img,(723,767,1029,845),_num(data.get("jobs") if data else None),104,metal=True,italic=True,numbers=True)
-        _text(img,(145,884,597,927),status+" CONNECTION" if status=="VERIFIED" else status,29,colour=col,italic=True,min_size=14)
+        _text(img,(145,884,597,927),status+" CONNECTION" if status=="VERIFIED" else "A&T CREDITED • LINKED" if record.get("scope")=="at_credited" else status,29,colour=col,italic=True,min_size=14)
     elif source=="trucky":
         truck=_vehicle(img,record,(860,183,1517,621))
         _text(img,(114,193,680,236),num,39,metal=True,italic=True,align="left",numbers=True)
@@ -378,7 +380,7 @@ def render_history(name,source,record,page=0):
             _text(img,(562,y+16,1513,y+94),"NO VERIFIED SOURCE RECEIPTS" if i==0 else "—",34,colour=MUTED,italic=True)
     else:
         _text(img,(543,188,1050,228),num+" • "+display,33,italic=True,metal=True,min_size=16,numbers=True)
-        _text(img,(243,883,729,929),status+" CONNECTION" if status=="VERIFIED" else status,30,colour=col,italic=True,min_size=16)
+        _text(img,(243,883,729,929),status+" CONNECTION" if status=="VERIFIED" else "A&T CREDITED • LINKED" if record.get("scope")=="at_credited" else status,30,colour=col,italic=True,min_size=16)
         _text(img,(1095,942,1506,966),f"PRIVATE HISTORY • PAGE {page+1}/{pages}",18,colour=MUTED,sans=True,min_size=13)
         for i,j in enumerate(entries):
             y=(246,368,491,614)[i]

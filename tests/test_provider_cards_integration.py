@@ -305,3 +305,50 @@ async def test_successful_actual_haulmp_command_uses_enabled_reporting_copy_only
         refresh.assert_awaited_once_with(42)
     text=ctx.reply.await_args.args[0]
     assert 'Public mileage reporting is active' in text and 'Verified mileage credit requires' in text
+
+@pytest.mark.asyncio
+async def test_trucksbook_company_link_shows_already_credited_data_without_claiming_verification():
+    import completed_onboarding_tb_credit as completed
+    import legacy_cards
+    user=42
+    stamp=datetime(2026,12,28,tzinfo=timezone.utc)
+    credited=dict(provider='trucksbook',job_id='1',discord_user_id=user,miles=500,
+                  mileage_type='real',delivered_at=stamp,source_payload={'origin':'unsafe'},
+                  event_account='not-linked',source_history=None)
+    c=NS(fetch=AsyncMock(side_effect=[
+        [{'provider':'trucksbook','provider_account_id':'77','provider_display_name':'Example','verified':False}],
+        [],[credited,dict(credited,job_id='2',discord_user_id=99)]
+    ]),fetchrow=AsyncMock(return_value=None))
+    with patch.object(completed,'completed_owner',AsyncMock(return_value={'provider_account_id':'77','discord_user_id':user})) as confirm,patch.object(pc,'haulmp_requested',AsyncMock(return_value=False)):
+        statuses=await pc.accounts(c,user)
+        confirm.assert_awaited_once_with(c,user=user,readonly=True)
+        assert statuses['trucksbook']['status']==pc.TB_TRACKING_LINKED
+        record=await pc.source_record(c,user,'trucksbook',statuses)
+        assert record['scope']=='at_credited'
+        assert record['mileage']['real']==500 and record['mileage']['jobs']==1
+        assert record['mileage']['history'][0]['origin']==''
+        assert legacy_cards._source_data(record)['real']==500
+        assert legacy_cards._status(record['status'])[0]=='TRACKING LINKED'
+        assert legacy_cards._source_data(dict(record,scope=None)) is None
+
+@pytest.mark.asyncio
+async def test_trucksbook_bare_claim_remains_pending_and_unavailable():
+    import completed_onboarding_tb_credit as completed
+    c=NS(fetch=AsyncMock(side_effect=[
+        [{'provider':'trucksbook','provider_account_id':'77','provider_display_name':'Example','verified':False}],[]]),
+        fetchrow=AsyncMock(return_value=None))
+    with patch.object(completed,'completed_owner',AsyncMock(return_value=None)),patch.object(pc,'haulmp_requested',AsyncMock(return_value=False)):
+        statuses=await pc.accounts(c,42)
+        assert statuses['trucksbook']['status']=='Linked — verification pending'
+        assert (await pc.source_record(c,42,'trucksbook',statuses))['mileage'] is None
+        assert c.fetch.await_count==2
+
+@pytest.mark.asyncio
+async def test_trucksbook_completed_owner_readonly_has_no_row_lock():
+    import completed_onboarding_tb_credit as completed
+    c=NS(fetch=AsyncMock(return_value=[{'discord_user_id':42,'provider_account_id':'77'}]))
+    with patch.object(completed,'enabled',lambda:True):
+        assert await completed.completed_owner(c,user=42,readonly=True)
+        assert 'FOR SHARE' not in c.fetch.await_args.args[0]
+        assert await completed.completed_owner(c,user=42)
+        assert 'FOR SHARE' in c.fetch.await_args.args[0]
