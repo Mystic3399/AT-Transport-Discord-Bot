@@ -10,7 +10,7 @@ from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter, ImageColor
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageColor
 import tachograph
 from provider_premium_art import _public_haulmp, flag, STATUS
 from shared_driver_ranks import race_threshold
@@ -109,35 +109,35 @@ def _paste(img, asset, box):
     img.paste(a,(x+(r-x-a.width)//2,y+(b-y-a.height)//2),a)
 
 def _vehicle(img, record, box):
-    """Composite the driver's chosen fleet art, never trust user input as a path."""
+    """Paint the complete selected fleet scene, including its original road.
+
+    Vehicles, trailers, recovery loads and road shadows are one coherent
+    illustration. Never place a detached truck layer on another road.
+    """
     key=record.get("truck_key")
     trucks=tachograph.available_trucks()
     if key not in trucks:
         key="scania-s-r-next-gen"
         name="A&T FLEET ARTWORK"
     else:name=trucks[key]
-    path=ART/"cutouts"/(key+".webp")
     x,y,r,b=box
-    with Image.open(path) as f:
-        truck=ImageOps.contain(f.convert("RGBA"),(r-x,b-y),Image.Resampling.LANCZOS)
-    tx=x+(r-x-truck.width)//2;ty=b-truck.height
-    # A soft contact shadow and subdued reflected light anchor the real art
-    # in the scene instead of placing a hard rectangular picture over it.
-    shadow=Image.new("RGBA",img.size,(0,0,0,0)); sd=ImageDraw.Draw(shadow)
-    sd.ellipse((tx+8,b-19,tx+truck.width-8,b+17),fill=(0,0,0,183))
-    shadow=shadow.filter(ImageFilter.GaussianBlur(13));img.paste(shadow,(0,0),shadow)
-    reflection=ImageOps.flip(truck).resize((truck.width,max(1,int(truck.height*.18))),Image.Resampling.LANCZOS)
-    a=reflection.getchannel("A")
-    fade=Image.new("L",reflection.size);fd=ImageDraw.Draw(fade)
-    for i in range(reflection.height):
-        fd.line((0,i,reflection.width,i),fill=int(46*(1-i/max(1,reflection.height))))
-    from PIL import ImageChops
-    reflection.putalpha(ImageChops.multiply(a,fade));reflection=reflection.filter(ImageFilter.GaussianBlur(2.1))
-    # Only place reflection in the scene's designated vehicle box.
-    allowed=max(0,min(reflection.height,b+28-(b-2),H-(b-2)))
-    if allowed:img.paste(reflection.crop((0,0,reflection.width,allowed)),(tx,b-2),reflection.crop((0,0,reflection.width,allowed)))
-    img.paste(truck,(tx,ty),truck)
+    # Master has an extra-wide reveal so the whole articulated rig is visible.
+    if box==(805,181,1507,654):
+        x,y,r,b=654,191,1538,696
+    w,h=r-x,b-y
+    # Full-scene aspect crop trims sky/road rather than any vehicle width.
+    # The smallest career panel is letterboxed to show the complete artwork.
+    with Image.open(ART/"scenes"/(key+".webp")) as f:
+        photo=ImageOps.fit(f.convert("RGB"),(w-18,h-18),Image.Resampling.LANCZOS,centering=(.5,.53)) if w/h<2 else ImageOps.pad(f.convert("RGB"),(w-12,h-12),method=Image.Resampling.LANCZOS,color="#071421")
+    d=ImageDraw.Draw(img)
+    d.rounded_rectangle((x,y,r,b),18 if h>=350 else 9,fill="#081421",outline="#aebdc9",width=3)
+    trim="#e0a665" if box==(860,183,1517,621) else "#80c4aa" if box==(65,240,960,770) else "#cbb990"
+    d.rounded_rectangle((x+4,y+4,r-4,b-4),16 if h>=350 else 7,outline=trim,width=2)
+    mask=Image.new("L",photo.size,0)
+    ImageDraw.Draw(mask).rounded_rectangle((0,0,photo.width-1,photo.height-1),12 if h>=350 else 5,fill=255)
+    img.paste(photo,(x+(w-photo.width)//2,y+(h-photo.height)//2),mask)
     return name.upper()
+
 
 def _driver(name,record):
     _,display=tachograph.driver_identity(name)

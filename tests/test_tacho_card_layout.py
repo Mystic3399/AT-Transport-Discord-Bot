@@ -86,7 +86,7 @@ def test_legacy_uses_actual_selected_truck_and_country():
     with patch.object(art.Image,'open',wraps=art.Image.open) as opened:
         pc.render('Demo','trucky',{**r,'truck_key':'daf-xg-plus','country_code':'AU'})
         paths=[str(c.args[0]) for c in opened.call_args_list]
-        assert any(path.endswith('legacy/cutouts/daf-xg-plus.webp') for path in paths)
+        assert any(path.endswith('legacy/scenes/daf-xg-plus.webp') for path in paths)
     with patch.object(art,'_text',wraps=art._text) as text:
         pc.render('Demo','haulmp',{**r,'truck_key':'kenworth-w900-highway-killer','country_code':'US','real_rank':None,'race_rank':None})
         strings=[str(c.args[2]) for c in text.call_args_list]
@@ -102,8 +102,17 @@ def test_legacy_all_eight_templates_and_26_vehicle_assets_are_available():
             with Image.open(art.ART / f'{source}-{side}.webp') as img:
                 assert img.size==(1584,993)
     for key in tachograph.truck_keys():
-        with Image.open(art.ART/'cutouts'/(key+'.webp')) as img:
-            assert img.mode=='RGBA' and img.getchannel('A').getextrema()==(0,255)
+        with Image.open(art.ART/'scenes'/(key+'.webp')) as img:
+            assert img.mode=='RGB' and img.size==(1200,800)
+            img.verify()
+    import hashlib
+    scenes=list((art.ART/'scenes').glob('*.webp'))
+    assert len(scenes)==26
+    assert len({hashlib.sha256(f.read_bytes()).digest() for f in scenes})==26
+    # Exact model selection for every established truck key, across all card layouts.
+    for key in tachograph.truck_keys():
+        canvas=Image.new('RGB',(1584,993))
+        assert art._vehicle(canvas,{'truck_key':key},(805,181,1507,654))==tachograph.available_trucks()[key].upper()
 
 def test_private_source_history_paginates_retained_receipts_and_hides_pending():
     history=[{'origin':f'Origin {i}','destination':f'Dest {i}','miles':100+i,

@@ -7,8 +7,12 @@ names, driver numbers, roles, countries, vehicles, amounts, connections,
 rank/achievement shields and dates are drawn at runtime from existing verified
 records and preferences. No demo records are stored in these backgrounds.
 
-The alpha WebP truck layers were prepared offline from the existing A&T fleet
-artwork for every supported truck key. The bot only composites these assets;
+All 26 supported vehicle keys have complete offline 1200×800 road scenes
+with full-wrap cab and matching trailer, recovery operation or 8×4 oversized
+load. Six North American variants use A&T's eagle theme. The complete scene
+(including its road and lighting) is fitted within the edition's metallic reveal;
+no detached vehicle, mismatched road or artificial shadow is composited.
+The bot only renders these static assets and live text;
 there is no model download, image-generation dependency or additional hosting
 service at runtime. The fonts are OFL-licensed, with their licences bundled
 under assets/profile/fonts.
