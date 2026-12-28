@@ -229,6 +229,8 @@ def test_default_haulmp_only_vs_existing_pending_or_verified_other_sources():
     status['trucksbook']['status']='Linked — verification pending'
     assert pc.default_source(status)=='combined'
     status['trucksbook']['status']='Verified'
+    assert pc.default_source(status)=='combined'
+    status['haulmp']['status']='Not linked'
     assert pc.default_source(status)=='trucksbook'
     status['trucky']['status']='Verified'
     assert pc.default_source(status)=='combined'
@@ -246,6 +248,7 @@ async def test_actual_source_card_fetches_public_report_after_db_transaction_clo
         async def __aenter__(self):return self
         async def __aexit__(self,*args):pass
         fetchval=AsyncMock(return_value='GB')
+        fetchrow=AsyncMock(return_value={'country_code':'GB','truck_key':'volvo-fh6'})
     member=NS(id=42,display_name='Example',guild=NS(id=1))
     statuses={'haulmp':{'status':'Selected — review pending'}}
     claim=('12345678-1234-5678-1234-567812345678','example')

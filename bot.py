@@ -8417,6 +8417,7 @@ async def make_tachograph(member, profile, side):
         connections['Drivers Hub']=website_company_bridge.hub_connection_status(member.id)
         master=provider_cards.master_record(profile,connections,role)
         master['country_code']=prefs.get('country_code')
+        master['truck_key']=prefs.get('truck_key')
         from driver_number_integration import assigned_number
         master['driver_number']=assigned_number(member.id)
         if haulmp_public_claim is not None:
@@ -8428,6 +8429,8 @@ async def make_tachograph(member, profile, side):
         number=assigned_number(member.id)
         _,display_name=tachograph.driver_identity(member.display_name)
         card_name=f"[{number:03d}] {display_name}" if number is not None else display_name
+        if side=="back":
+            return await asyncio.to_thread(provider_cards.render_career,member.display_name,profile,prefs,number)
     return await asyncio.to_thread(tachograph.render,card_name,profile,prefs,side,role)
 
 
@@ -8498,7 +8501,18 @@ async def load_provider_card(member,source=None):
                 record=await provider_cards.source_record(conn,member.id,source,statuses)
                 if source=='haulmp' and statuses['haulmp']['status'] in {'Selected — review pending','Verified'}:
                     haulmp_public_claim=await provider_cards.haulmp_public_claim(conn,member.id)
-                record['country_code']=await conn.fetchval("SELECT country_code FROM driver_card_preferences WHERE discord_user_id=$1",member.id)
+                prefs=await conn.fetchrow("SELECT country_code,truck_key FROM driver_card_preferences WHERE discord_user_id=$1",member.id)
+                record['country_code']=prefs['country_code'] if prefs else None
+                record['truck_key']=prefs['truck_key'] if prefs else None
+                if profile is not None:
+                    master=provider_cards.master_record(profile,{},'')
+                    # A HaulMP-only driver with no credited TB/Trucky
+                    # history has a single source counter, not invented
+                    # Real/Race ranks. Keep earned historic ranks intact.
+                    other_link=any(statuses.get(p,{}).get('status') not in (None,'Not linked') for p in ('trucksbook','trucky'))
+                    if source!='haulmp' or other_link or (master['real'] or 0)>0 or (master['race'] or 0)>0:
+                        record['real_rank']=master['real_rank']
+                        record['race_rank']=master['race_rank']
                 record['role']=tachograph.company_role(member,GUILD_ID)
                 from driver_number_integration import assigned_number
                 record['driver_number']=assigned_number(member.id)
@@ -8512,6 +8526,10 @@ def source_card_view(user_id,source):
     if source=='combined':return tachograph_view(user_id,'back')
     view=discord.ui.View(timeout=None)
     view.add_item(ProviderCardHistory(user_id,source))
+    view.add_item(CareerButton(user_id))
+    link=website_company_bridge.cached_hub_link(user_id)
+    if link:
+        view.add_item(discord.ui.Button(label="Open Hub Profile",url=link['url']))
     view.add_item(ProviderCardSelect(user_id,source))
     return view
 
@@ -8546,7 +8564,7 @@ class ProviderCardSelect(discord.ui.DynamicItem[discord.ui.Select],template=r'at
 class ProviderCardHistory(discord.ui.DynamicItem[discord.ui.Button],template=r'at:sourcehistory:(?P<user_id>[0-9]+):(?P<source>trucksbook|trucky|haulmp)'):
     def __init__(self,user_id,source):
         self.user_id,self.source=user_id,source
-        super().__init__(discord.ui.Button(label='Source history',style=discord.ButtonStyle.secondary,custom_id=f'at:sourcehistory:{user_id}:{source}'))
+        super().__init__(discord.ui.Button(label='View Back (Private)',style=discord.ButtonStyle.secondary,custom_id=f'at:sourcehistory:{user_id}:{source}'))
     @classmethod
     async def from_custom_id(cls,interaction,item,match):return cls(int(match['user_id']),match['source'])
     async def callback(self,interaction):
@@ -8563,10 +8581,57 @@ class ProviderCardHistory(discord.ui.DynamicItem[discord.ui.Button],template=r'a
             if record is None:
                 await interaction.followup.send('Source history unavailable.',ephemeral=True);return
             image=await asyncio.to_thread(provider_cards.render,member.display_name,self.source,record,True)
-            await interaction.followup.send(file=discord.File(image,filename='at-source-history.png'),ephemeral=True)
+            pages=provider_cards.history_pages(self.source,record)
+            kwargs={"view":ProviderHistoryView(self.user_id,self.source,0,pages)} if pages>1 else {}
+            await interaction.followup.send(file=discord.File(image,filename='at-source-history.png'),ephemeral=True,**kwargs)
         except Exception as error:
             print(f'PROVIDER HISTORY RETRY: {type(error).__name__}',flush=True)
             await interaction.followup.send('Unable to load source history. Please try again.',ephemeral=True)
+
+
+class ProviderHistoryView(discord.ui.View):
+    # This view is ephemeral and short-lived; the persistent back button
+    # reopens it after a timeout or a bot restart.
+    def __init__(self,user_id,source,page,pages):
+        super().__init__(timeout=300)
+        self.user_id,self.source,self.page,self.pages=user_id,source,page,pages
+        self.previous.disabled=page==0
+        self.next.disabled=page+1>=pages
+
+    async def interaction_check(self,interaction):
+        if interaction.guild_id!=GUILD_ID or db_pool is None or interaction.user.id!=self.user_id:
+            await interaction.response.send_message('Only this driver can view their source history.',ephemeral=True)
+            return False
+        return True
+
+    async def show(self,interaction,delta):
+        await interaction.response.defer()
+        try:
+            if not provider_cards.enabled():
+                await interaction.followup.send('Source cards are not enabled. Use !profile.',ephemeral=True);return
+            member=interaction.guild.get_member(self.user_id)
+            if not member:
+                await interaction.followup.send('Driver unavailable.',ephemeral=True);return
+            _,_,record=await load_provider_card(member,self.source)
+            if record is None:
+                await interaction.followup.send('Source history unavailable.',ephemeral=True);return
+            pages=provider_cards.history_pages(self.source,record)
+            page=max(0,min(self.page+delta,pages-1))
+            image=await asyncio.to_thread(provider_cards.render,member.display_name,self.source,record,True,page)
+            await interaction.edit_original_response(attachments=[discord.File(image,filename='at-source-history.png')],
+                view=ProviderHistoryView(self.user_id,self.source,page,pages))
+            self.stop()
+        except Exception as error:
+            print(f'PROVIDER HISTORY PAGE RETRY: {type(error).__name__}',flush=True)
+            await interaction.followup.send('Unable to load this page. Please try again.',ephemeral=True)
+
+    @discord.ui.button(label='Previous',style=discord.ButtonStyle.secondary)
+    async def previous(self,interaction,button):
+        await self.show(interaction,-1)
+
+    @discord.ui.button(label='Next',style=discord.ButtonStyle.primary)
+    async def next(self,interaction,button):
+        await self.show(interaction,1)
 
 
 async def save_card_country(ctx, country: str):

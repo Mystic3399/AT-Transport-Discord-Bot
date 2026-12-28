@@ -143,12 +143,10 @@ async def accounts(conn,user):
     return result
 
 def default_source(status):
-    verified=[p for p,a in status.items() if a['status']=='Verified']
-    if len(verified)==1:return verified[0]
-    if not verified:
-        linked=[p for p,a in status.items() if a['status']!='Not linked']
-        if len(linked)==1:return linked[0]
-    return 'combined'
+    # A second selected/pending provider is still a connection the driver
+    # needs to see. Do not hide it by defaulting to the single verified source.
+    linked=[p for p,a in status.items() if a['status']!='Not linked']
+    return linked[0] if len(linked)==1 else 'combined'
 
 def project(rows):
     grouped=defaultdict(list)
@@ -276,39 +274,17 @@ def master_record(profile,connection_status,role):
         race_target=TRUCKY_RACE_MILES_REQUIRED,real_jobs=profile.get('jobs_completed'),total_jobs=profile.get('total_jobs'))
 
 def render_combined(name,record):
-    from provider_premium_art import render_master
+    from legacy_cards import render_master
     return render_master(name,record)
 
-def render(name,source,record,back=False):
-    if not back:
-        from provider_premium_art import render_source
-        return render_source(name,source,record)
-    label,accent=SOURCES[source];img=Image.new('RGB',(1200,680),'#102A3E');d=ImageDraw.Draw(img)
-    font_path=ROOT/'assets/profile/fonts/LiberationSans-Bold.ttf'
-    def txt(x,y,value,size=28,fill='#F0F6FF',width=1080):
-        value=str(value)
-        while size>15 and d.textlength(value,font=ImageFont.truetype(str(font_path),size))>width:size-=1
-        font=ImageFont.truetype(str(font_path),size)
-        while len(value)>1 and d.textlength(value,font=font)>width:value=value[:-2]+'…'
-        d.text((x,y),value,font=font,fill=fill)
-    d.rounded_rectangle((16,16,1184,664),32,outline=accent,width=3)
-    logo=ImageOps.contain(Image.open(ROOT/'assets/tachograph/company-logo.webp').convert('RGBA'),(180,78));img.paste(logo,(48,32),logo)
-    txt(250,40,label.upper()+' • PRIVATE SOURCE HISTORY',34,accent);txt(250,95,name,28)
-    txt(54,160,'A&T MEMBER CONFIRMED' if source=='haulmp' and record['status']=='Selected — review pending' else record['status'],27,accent)
-    data=record.get('mileage')
-    if data:
-        for i,j in enumerate(data['history'][:6]):
-            route=' → '.join(x for x in (j.get('origin'),j.get('destination')) if x) or 'Route unavailable'
-            txt(54,228+i*50,route,25,width=790);txt(895,228+i*50,f"{j['miles']:,.1f} mi",25,accent,240)
-    else:
-        report=record.get('haulmp_public_report') if source=='haulmp' else None
-        if report and report.get('status') in ('fresh','stale') and report.get('miles') is not None:
-            txt(54,228,'PUBLIC REPORTED TOTAL (NOT CREDITED)',32,accent)
-            txt(54,290,f"{report['miles']:,.1f} mi",50)
-            checked=report.get('checked_at')
-            stamp=checked.strftime('%Y-%m-%d %H:%M UTC') if checked is not None else 'Unknown'
-            txt(54,365,('STALE • ' if report['status']=='stale' else '')+'Last checked '+stamp,25)
-            txt(54,420,'Ownership unverified • Source job history not available',25)
-        else:txt(54,280,'SOURCE HISTORY NOT AVAILABLE',42)
-    txt(54,574,record['note'],23,width=1090);txt(54,615,'Source records can overlap; Combined counts eligible journeys once.',21,accent)
-    out=BytesIO();img.save(out,'PNG');out.seek(0);return out
+def render(name,source,record,back=False,page=0):
+    from legacy_cards import render_source,render_history
+    return render_history(name,source,record,page) if back else render_source(name,source,record)
+
+def render_career(name,profile,prefs,driver_number):
+    from legacy_cards import render_career as career
+    return career(name,profile,prefs,driver_number)
+
+def history_pages(source,record):
+    from legacy_cards import history_pages as pages
+    return pages(source,record)
