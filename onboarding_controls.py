@@ -65,7 +65,7 @@ class ProviderSelect(discord.ui.DynamicItem[discord.ui.Select],template=r'at:onb
 class ProviderNone(discord.ui.DynamicItem[discord.ui.Button],template=r'at:onboard:none:(?P<user_id>[0-9]+):(?P<channel_id>[0-9]+)'):
     def __init__(self,user_id,channel_id):
         self.user_id,self.channel_id=user_id,channel_id
-        super().__init__(discord.ui.Button(label='Skip optional platforms',style=discord.ButtonStyle.secondary,
+        super().__init__(discord.ui.Button(label='Skip additional platforms',style=discord.ButtonStyle.secondary,
             custom_id=f'at:onboard:none:{user_id}:{channel_id}',row=1))
 
     @classmethod

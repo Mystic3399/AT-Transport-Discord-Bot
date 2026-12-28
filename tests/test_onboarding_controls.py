@@ -176,3 +176,25 @@ async def test_link_response_never_claims_verified_unless_exact_strict_account()
         source.return_value={'trucksbook':{'status':'Linked — verification pending','id':'123'}}
         await cmd(ctx,'trucksbook','123')
         assert 'ownership pending' in ctx.reply.await_args.kwargs['embed'].title
+
+@pytest.mark.asyncio
+async def test_skip_additional_preserves_connected_accounts():
+    import ast
+    from pathlib import Path
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock,patch
+    import onboarding_sequence as seq
+    import onboarding_controls as controls
+    tree=ast.parse(Path('bot.py').read_text())
+    node=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='choose_onboarding_sources')
+    current={'steam_status':'Verified','accounts':{'trucksbook':{'status':'Linked'},'trucky':{'status':'Linked'}},'haulmp_requested':True}
+    ctx=NS(author=NS(id=42),channel=NS(id=9),reply=AsyncMock())
+    ns=dict(onboarding_sequence=seq,onboarding_controls=controls,db_pool=object(),
+            onboarding_selection_state=AsyncMock(return_value=current),refresh_unified_registration=AsyncMock())
+    exec(compile(ast.Module(body=[node],type_ignores=[]),'bot.py','exec'),ns)
+    with patch.object(seq,'select',AsyncMock(return_value=True)) as save:
+        await ns['choose_onboarding_sources'](ctx,[])
+        assert save.await_args.args[3]==list(seq.ORDER)
+        assert 'TrucksBook, Trucky, HaulMP' in ctx.reply.await_args.args[0]
+        await ns['choose_onboarding_sources'](ctx,['trucky'])
+        assert save.await_args.args[3]==['trucky']

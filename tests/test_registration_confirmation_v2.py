@@ -25,7 +25,7 @@ class RegistrationConfirmationTests(unittest.IsolatedAsyncioTestCase):
         discord=SimpleNamespace(Forbidden=Forbidden,NotFound=NotFound,HTTPException=HTTPException)
         channel=SimpleNamespace(id=22,delete=AsyncMock(side_effect=delete_error))
         ctx=SimpleNamespace(guild=SimpleNamespace(id=1),author=SimpleNamespace(id=11,bot=False),channel=channel,reply=AsyncMock())
-        ns=dict(GUILD_ID=1,db_pool=object(),discord=discord,asyncio=SimpleNamespace(sleep=AsyncMock()),
+        ns=dict(GUILD_ID=1,VERIFICATION_LOG_CHANNEL_ID=33,VERIFICATION_STAFF_ROLE_IDS={5},db_pool=object(),discord=discord,asyncio=SimpleNamespace(sleep=AsyncMock()),
                 onboarding_flow=SimpleNamespace(send=AsyncMock(),completion=lambda:'completion-panel',send_completion_once=AsyncMock()),
                 get_verification_by_channel=AsyncMock(return_value={'discord_user_id':owner}),
                 refresh_unified_registration=AsyncMock(),audit_registration_account=AsyncMock(),
@@ -34,7 +34,8 @@ class RegistrationConfirmationTests(unittest.IsolatedAsyncioTestCase):
         return ctx,ns,discord
 
     async def run_command(self,ctx,ns,completed=True,view=None):
-        with patch.dict(os.environ,ENV,clear=True),patch.object(workflow,'complete_if_ready',AsyncMock(return_value=completed)) as finish,patch.object(workflow,'state',AsyncMock(return_value=view or self.view())):
+        import verification_transcript
+        with patch.object(verification_transcript,'archive',AsyncMock(return_value=True)),patch.dict(os.environ,ENV,clear=True),patch.object(workflow,'complete_if_ready',AsyncMock(return_value=completed)) as finish,patch.object(workflow,'state',AsyncMock(return_value=view or self.view())):
             await ns['confirm_verification'](ctx)
         return finish
 
@@ -45,6 +46,14 @@ class RegistrationConfirmationTests(unittest.IsolatedAsyncioTestCase):
         ns['asyncio'].sleep.assert_awaited_once_with(30)
         ctx.channel.delete.assert_awaited_once()
         ns['onboarding_flow'].send_completion_once.assert_awaited_once_with(ns['db_pool'],ctx.channel,ctx.author.id)
+
+    async def test_failed_transcript_retains_private_room(self):
+        import verification_transcript
+        ctx,ns,_=self.command()
+        with patch.dict(os.environ,ENV,clear=True),patch.object(workflow,'complete_if_ready',AsyncMock(return_value=True)),patch.object(workflow,'state',AsyncMock(return_value=self.view())),patch.object(verification_transcript,'archive',AsyncMock(return_value=False)):
+            await ns['confirm_verification'](ctx)
+        ctx.channel.delete.assert_not_awaited()
+        self.assertIn("transcript could not be safely saved",ctx.reply.call_args.args[0])
 
     async def test_failed_role_handoff_never_sends_success_welcome(self):
         ctx,ns,_=self.command()

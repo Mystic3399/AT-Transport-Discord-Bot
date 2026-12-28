@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS driver_onboarding_flow (
 ALTER TABLE driver_onboarding_flow ADD COLUMN IF NOT EXISTS recruitment_banner_message_id BIGINT;
 ALTER TABLE driver_onboarding_flow ADD COLUMN IF NOT EXISTS welcome_banner_message_id BIGINT;
 ALTER TABLE driver_onboarding_flow ADD COLUMN IF NOT EXISTS completion_message_id BIGINT;
+ALTER TABLE driver_onboarding_flow ADD COLUMN IF NOT EXISTS transcript_message_id BIGINT;
 '''
 
 
@@ -130,7 +131,7 @@ def sequence_instruction(view):
     if step==0:
         return panel('🧭 CHOOSE YOUR TRACKING PLATFORMS',
             'Choose every platform you use in the menu below. Existing accounts are retained. The bot guides you in order: TrucksBook → Trucky → HaulMP.\n\n'
-            'You may choose none, but at least one independently verified provider is required before final onboarding. To change choices later, type:\n```\n!providers\n```\n'
+            'Skip only additional platforms you do not use. Existing accounts remain connected. Connect at least one platform; staff can review Step 5 if independent mileage checks are still pending. To change choices later, type:\n```\n!providers\n```\n'
             'No devices or roles are changed by this choice.')
     if step==1:
         return panel('🔐 STEP 1 OF 6 • Connect Steam (required)',
@@ -224,7 +225,7 @@ def completion():
         '🚛 **`/change truck`** — choose your fleet truck.\n'
         '🚚 **`/change trailer`** — choose a compatible trailer or oversized load.\n'
         '📋 **`/myregistration`** — check linked accounts.\n\n'
-        '**This private room closes in 30 seconds.**\nYour saved profile stays with you.', 'success')
+        '**This private room closes after a staff-only transcript is safely saved (about 30 seconds).**\nYour saved profile stays with you.', 'success')
 
 
 async def advance(pool,channel,user_id,view,controls=None):

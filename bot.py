@@ -759,10 +759,14 @@ async def onboarding_selection_state(ctx):
 async def choose_onboarding_sources(ctx,providers):
     current=await onboarding_selection_state(ctx)
     if current is None:return
+    # Skip additional platforms retains already connected trackers as active
+    # choices; it must not strand an otherwise linked driver at Step 5.
+    if not providers:
+        providers=[p for p in onboarding_sequence.ORDER if onboarding_sequence.linked(current,p)]
     if not await onboarding_sequence.select(db_pool,ctx.author.id,ctx.channel.id,providers,current):
         await ctx.reply("Could not save your platform choices. Use !providers to choose again.",mention_author=False);return
     ordered=[onboarding_controls.LABELS[p] for p in onboarding_sequence.ORDER if p in providers]
-    await ctx.reply("Platforms selected: "+(", ".join(ordered) if ordered else "None")+". Existing account links and history are retained. Follow the numbered steps; at least one verified provider is required to finish.",mention_author=False)
+    await ctx.reply("Platforms selected: "+(", ".join(ordered) if ordered else "None")+". Existing account links and history are retained. Follow the numbered steps; reserve a number, then staff can approve Step 5 if independent tracking checks are pending.",mention_author=False)
     await refresh_unified_registration(ctx.author.id)
 
 
@@ -9902,7 +9906,7 @@ async def choose_providers_command(ctx,*,platforms:str=None):
     if defaults is None:defaults=onboarding_sequence.selection_defaults(current)
     await ctx.reply(embed=onboarding_flow.panel('🧭 CHOOSE YOUR TRACKING PLATFORMS',
         'Select every platform you use. Existing linked accounts stay connected. The bot follows TrucksBook → Trucky → HaulMP.\n\n'
-        'No menu? Type `!providers trucksbook trucky haulmp` with your choices, or `!providers none`. At least one verified source is required to complete onboarding.'),
+        'No menu? Type `!providers trucksbook trucky haulmp` with your choices, or `!providers none`. Keep at least one connected tracker; staff can approve Step 5 if tracking checks are pending.'),
         view=onboarding_controls.selection_view(ctx.author.id,ctx.channel.id,defaults),mention_author=False)
 
 
@@ -11436,6 +11440,10 @@ async def confirm_verification(
         view = await registration.state(db_pool, ctx.author.id)
         if not view['ready'] or not view['session'] or view['session']['verification_channel_id'] != ctx.channel.id:
             return
+        import verification_transcript
+        if not await verification_transcript.archive(db_pool,ctx.channel,ctx.author.id,VERIFICATION_LOG_CHANNEL_ID,VERIFICATION_STAFF_ROLE_IDS,"Completed",view):
+            await ctx.reply("Registration is complete. The staff transcript could not be safely saved, so this private room will stay open. Contact Management and retry !finishlinking.",mention_author=False)
+            return
         try:
             await ctx.channel.delete(reason="A&T driver registration confirmed by applicant")
         except discord.NotFound:
@@ -12183,6 +12191,11 @@ async def cancel_verification(
 
     await asyncio.sleep(5)
 
+    if registration.enabled():
+        import verification_transcript
+        if not await verification_transcript.archive(db_pool,ctx.channel,applicant_id,VERIFICATION_LOG_CHANNEL_ID,VERIFICATION_STAFF_ROLE_IDS,"Cancelled"):
+            await ctx.reply("Cancellation saved, but the staff transcript could not be safely saved. This room will stay open for Management.",mention_author=False)
+            return
     try:
         await ctx.channel.delete(
             reason=(
