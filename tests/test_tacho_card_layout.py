@@ -183,3 +183,27 @@ async def _private_view_checks():
 def test_private_page_view_checks_driver_and_guild():
     import asyncio
     asyncio.run(_private_view_checks())
+
+
+def test_names_render_all_editions_without_changing_account_status():
+    status={'Steam':'Verified','Discord':'Connected','TrucksBook':'A&T tracking linked','Trucky':'Verified','HaulMP':'Selected — review pending','Drivers Hub':'Connected'}
+    accounts={'trucksbook':{'name':'RoadbookDemo','status':status['TrucksBook']},'trucky':{'name':'TruckyDemo','status':'Verified'},'haulmp':{'name':'ConvoyDemo','status':status['HaulMP']}}
+    names=pc.connection_names({'steam_display_name':'SteamDemo'},accounts,'discorddemo',status)
+    assert names=={'Steam':'SteamDemo','Discord':'discorddemo','TrucksBook':'RoadbookDemo','Trucky':'TruckyDemo','HaulMP':'ConvoyDemo'}
+    master=pc.master_record({'real_miles':39999,'trucky_race_miles':59999},status,'DEMO')
+    master.update(connection_names=names,truck_key='volvo-fh6')
+    with patch.object(art,'_text',wraps=art._text) as text:
+        pc.render_combined('Demo',master)
+        strings={str(c.args[2]) for c in text.call_args_list}
+        assert set(names.values())<=strings
+        assert {'TRACKING LINKED','VERIFIED','MEMBER CONFIRMED'}<=strings
+        for source,account in accounts.items():
+            for back in (False,True):
+                text.reset_mock()
+                pc.render('Demo',source,{**sample(),**account},back)
+                assert 'ACCOUNT: '+account['name'] in {str(c.args[2]) for c in text.call_args_list}
+    assert art._account_line('trucky',{'status':'Not linked','name':'OldName'})=='ACCOUNT NOT LINKED'
+    for value in (None,'123456789','secret@example.com','https://example.com','__unlinked_driver_42__','Trucky Driver'):
+        assert art._account_name(value) is None
+    assert art._account_name('MixedCase_Truck')=='MixedCase_Truck'
+    assert art._account_name('Long'+('X'*200))=='Long'+('X'*96)

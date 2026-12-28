@@ -75,6 +75,12 @@ async def attach_haulmp_public_report(record,claim,*,pool=None,user=None):
         if pool is not None:
             async with pool.acquire() as conn:
                 if await haulmp_public_claim(conn,user)!=claim:return
+        # A canonical, unique roster handle may be displayed alongside the
+        # pending ownership label; it never grants verified credit.
+        if 'connections' in record:
+            record.setdefault('connection_names',{})['HaulMP']=claim[1]
+        else:
+            record['name']=claim[1]
         record['haulmp_public_report']={'miles':report.miles,'checked_at':report.checked_at,'status':report.status}
         if 'note' in record and report.status in ('fresh','stale') and report.miles is not None:
             record['note']='HaulMP public roster total; ownership and company/lifetime scope unverified. Display only — not credited.'
@@ -293,6 +299,21 @@ async def connections(conn,user,provider_status,*,discord_connected):
     return {'Discord':'Connected' if discord_connected else 'Not linked','Steam':status,
         'TrucksBook':provider_status['trucksbook']['status'],'Trucky':provider_status['trucky']['status'],
         'HaulMP':provider_status['haulmp']['status'],'Drivers Hub':'Status unavailable'}
+
+def connection_names(profile,provider_status,discord_username,connection_status):
+    """Use the platform's stored display name, never substitute an account ID.
+
+    Connection status is independently preserved. Website identities may be
+    private email addresses, so the website tile remains status-only.
+    """
+    result={'Discord':discord_username}
+    if connection_status.get('Steam')=='Verified':
+        result['Steam']=profile.get('steam_display_name')
+    for key,label in (('trucksbook','TrucksBook'),('trucky','Trucky'),('haulmp','HaulMP')):
+        account=provider_status.get(key,{})
+        if account.get('status') not in (None,'Not linked'):
+            result[label]=account.get('name')
+    return result
 
 def master_record(profile,connection_status,role):
     import tachograph

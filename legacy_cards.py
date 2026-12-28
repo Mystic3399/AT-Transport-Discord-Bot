@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
+import unicodedata
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageColor
 import tachograph
@@ -168,6 +169,29 @@ def _status(status):
     if status=="Verified":return "VERIFIED",GREEN
     return STATUS.get(status,("UNAVAILABLE",MUTED))
 
+def _account_name(value):
+    # Public-facing handles only: no private email, raw IDs, control or
+    # direction-changing characters, or invented names for missing links.
+    if not isinstance(value,str):return None
+    value=" ".join("".join(c for c in value if unicodedata.category(c) not in ("Cc","Cf")).split())
+    if not value or value.isdecimal() or ("@" in value and "." in value.split("@")[-1]) or "://" in value:
+        return None
+    if value.lower() in ("a&t driver","trucky driver","linked","not linked","unknown","none") or value.startswith("__unlinked_driver_"):
+        return None
+    return value[:100]
+
+def _account_line(source,record):
+    status=record.get("status")
+    if status in (None,"Not linked"):return "ACCOUNT NOT LINKED"
+    name=_account_name(record.get("name"))
+    return f"ACCOUNT: {name}" if name else "ACCOUNT NAME NOT AVAILABLE"
+
+def _account_panel(img,box,source,record,status,colour):
+    x,y,r,b=box
+    mid=y+(b-y)//2
+    _text(img,(x,y,r,mid),_account_line(source,record),25,colour=SILVER,sans=True,min_size=15)
+    _text(img,(x,mid,r,b),status,23,colour=colour,sans=True,min_size=13)
+
 def _rank_art(img,box,rank,race=False):
     if rank is not None:
         badge=tachograph.race_badge(rank["current"]) if race else tachograph.badge(rank["current"],False)
@@ -209,12 +233,20 @@ def render_master(name,record):
     report=_public_haulmp(record)
     _text(img,(1043,748,1392,810),_num(report[0]) if report else "UNAVAILABLE",97,colour=GREEN,metal=True,italic=True,numbers=True)
     _text(img,(1035,812,1400,835),("PUBLIC / NOT CREDITED"+(" • STALE" if report[1] else "")) if report else "PUBLIC REPORT UNAVAILABLE",20,min_size=13,sans=True)
-    # Static logo and provider labels remain visible on the engraved strip;
-    # all statuses come from the current verified connection records.
-    for key,box in zip(("Steam","Discord","TrucksBook","Trucky","HaulMP","Drivers Hub"),
-        ((176,896,289,919),(363,896,507,919),(593,896,765,919),(844,896,963,919),(1062,896,1207,919),(1297,896,1476,919))):
-        label,colour=_status(record.get("connections",{}).get(key))
-        _text(img,box,label,19,colour=colour,sans=True,min_size=11)
+    # Six readable connection tiles: platform, exact saved name, status.
+    # Replace only the existing connection strip, not the surrounding artwork.
+    d=ImageDraw.Draw(img)
+    d.rounded_rectangle((91,854,1494,925),radius=16,fill="#081421",outline="#8499a6",width=2)
+    keys=("Steam","Discord","TrucksBook","Trucky","HaulMP","Drivers Hub")
+    for i,key in enumerate(keys):
+        x=96+i*232
+        if i:d.line((x-3,862,x-3,918),fill="#3f5c70",width=1)
+        status=record.get("connections",{}).get(key)
+        label,colour=_status(status)
+        name=_account_name(record.get("connection_names",{}).get(key))
+        _text(img,(x,859,x+228,879),key.upper(),19,colour=BLUE,sans=True,min_size=14)
+        _text(img,(x,880,x+228,903),name or ("—" if key=="Drivers Hub" or status in (None,"Not linked") else "NAME UNAVAILABLE"),23,sans=True,min_size=13)
+        _text(img,(x,903,x+228,922),label,17,colour=colour,sans=True,min_size=11)
     _text(img,(1210,932,1496,961),"MODS MILEAGE TARGET MET" if record.get("eligible_mileage") else "MODS: 40K COMBINED REAL OR 60K TRUCKY RACE",18,colour=GOLD,sans=True,min_size=11)
     return output(img)
 
@@ -238,7 +270,7 @@ def render_source(name,source,record):
         _rank_art(img,(1281,557,1515,750),record.get("race_rank"),True)
         _text(img,(359,767,674,845),_num(data.get("real") if data else None),104,metal=True,italic=True,numbers=True)
         _text(img,(723,767,1029,845),_num(data.get("jobs") if data else None),104,metal=True,italic=True,numbers=True)
-        _text(img,(145,884,597,927),status+" CONNECTION" if status=="VERIFIED" else "A&T CREDITED • LINKED" if record.get("scope")=="at_credited" else status,29,colour=col,italic=True,min_size=14)
+        _account_panel(img,(145,878,597,925),source,record,status+" CONNECTION" if status=="VERIFIED" else "A&T CREDITED • LINKED" if record.get("scope")=="at_credited" else status,col)
     elif source=="trucky":
         truck=_vehicle(img,record,(860,183,1517,621))
         _text(img,(114,193,680,236),num,39,metal=True,italic=True,align="left",numbers=True)
@@ -251,7 +283,7 @@ def render_source(name,source,record):
         _text(img,(186,711,510,784),_num(data.get("real") if data else None),104,metal=True,italic=True,numbers=True)
         _text(img,(626,711,951,784),_num(data.get("race") if data else None),104,colour=GOLD,metal=True,italic=True,numbers=True)
         _text(img,(1090,711,1486,784),_num(data.get("jobs") if data else None),104,metal=True,italic=True,numbers=True)
-        _text(img,(174,832,546,892),status+" CONNECTION" if status=="VERIFIED" else status,31,colour=col,italic=True,min_size=15)
+        _account_panel(img,(174,832,546,892),source,record,status+" CONNECTION" if status=="VERIFIED" else status,col)
     elif source=="haulmp":
         truck=_vehicle(img,record,(65,240,960,770))
         _text(img,(1250,143,1521,197),num,39,metal=True,italic=True,min_size=15,numbers=True)
@@ -262,9 +294,8 @@ def render_source(name,source,record):
         report=_public_haulmp(record)
         _text(img,(1128,631,1469,728),_num(report[0]) if report else "UNAVAILABLE",104,colour=GOLD,metal=True,italic=True,min_size=20,numbers=True)
         _text(img,(1150,742,1445,788),("PUBLIC REPORTED TOTAL"+(" • STALE" if report[1] else "")) if report else "PUBLIC REPORT UNAVAILABLE",25,italic=True,min_size=14)
-        _text(img,(107,837,1090,891),
-            "MEMBERSHIP FOUND • OWNERSHIP PENDING • NO CREDIT" if record.get("status")=="Selected — review pending" else status+" • PUBLIC MILES NOT CREDITED",
-            31,colour=col,italic=True,min_size=17)
+        _account_panel(img,(107,840,1090,891),source,record,
+            "MEMBERSHIP FOUND • OWNERSHIP PENDING • NO CREDIT" if record.get("status")=="Selected — review pending" else status+" • PUBLIC MILES NOT CREDITED",col)
     else:raise ValueError("Unknown source")
     return output(img)
 
@@ -353,7 +384,8 @@ def render_history(name,source,record,page=0):
     num,display=_driver(name,record)
     status,col=_status(record.get("status"))
     if source=="haulmp":
-        _text(img,(1220,106,1520,191),num+" • "+display,38,italic=True,metal=True,min_size=16,numbers=True)
+        _text(img,(1220,106,1520,153),num+" • "+display,38,italic=True,metal=True,min_size=16,numbers=True)
+        _text(img,(1220,155,1520,191),_account_line(source,record),23,sans=True,min_size=13)
         report=_public_haulmp(record)
         _text(img,(1082,292,1484,388),_num(report[0]) if report else "UNAVAILABLE",104,colour=GOLD,italic=True,metal=True,min_size=20,numbers=True)
         _text(img,(1026,405,1521,436),"LAST CHECK: "+report[2] + (" • STALE" if report[1] else "") if report else "PUBLIC REPORT UNAVAILABLE",24,italic=True,min_size=14,numbers=True)
@@ -371,7 +403,7 @@ def render_history(name,source,record,page=0):
     entries=history_entries(record)[page*HISTORY_PER_PAGE:(page+1)*HISTORY_PER_PAGE]
     if source=="trucky":
         _text(img,(438,199,1155,246),num+" • "+display,43,italic=True,metal=True,min_size=18,numbers=True)
-        _text(img,(48,802,474,859),status+" CONNECTION" if status=="VERIFIED" else status,30,colour=col,italic=True,min_size=16)
+        _account_panel(img,(48,802,474,859),source,record,status+" CONNECTION" if status=="VERIFIED" else status,col)
         _text(img,(616,898,1065,935),"DRIVEN BEYOND HORIZONS",30,italic=True,metal=True)
         _text(img,(1100,890,1505,937),f"PRIVATE HISTORY • PAGE {page+1}/{pages}",21,colour=MUTED,sans=True,min_size=15)
         for i,j in enumerate(entries):
@@ -390,7 +422,7 @@ def render_history(name,source,record,page=0):
             _text(img,(562,y+16,1513,y+94),"NO VERIFIED SOURCE RECEIPTS" if i==0 else "—",34,colour=MUTED,italic=True)
     else:
         _text(img,(543,188,1050,228),num+" • "+display,33,italic=True,metal=True,min_size=16,numbers=True)
-        _text(img,(243,883,729,929),status+" CONNECTION" if status=="VERIFIED" else "A&T CREDITED • LINKED" if record.get("scope")=="at_credited" else status,30,colour=col,italic=True,min_size=16)
+        _account_panel(img,(243,877,729,929),source,record,status+" CONNECTION" if status=="VERIFIED" else "A&T CREDITED • LINKED" if record.get("scope")=="at_credited" else status,col)
         _text(img,(1095,942,1506,966),f"PRIVATE HISTORY • PAGE {page+1}/{pages}",18,colour=MUTED,sans=True,min_size=13)
         for i,j in enumerate(entries):
             y=(246,368,491,614)[i]

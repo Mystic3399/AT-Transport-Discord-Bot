@@ -8423,6 +8423,7 @@ async def make_tachograph(member, profile, side):
     if side=='front' and provider_cards.enabled():
         connections['Drivers Hub']=website_company_bridge.hub_connection_status(member.id)
         master=provider_cards.master_record(profile,connections,role)
+        master['connection_names']=provider_cards.connection_names(profile,source_accounts,member.name,connections)
         master['country_code']=prefs.get('country_code')
         master['truck_key']=prefs.get('truck_key')
         master['trailer_key']=prefs.get('trailer_key')
