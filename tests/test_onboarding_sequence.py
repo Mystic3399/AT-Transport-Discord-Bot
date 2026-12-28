@@ -289,7 +289,7 @@ async def test_completion_marked_staff_exception_only_when_strict_gate_fails():
     db.fetchrow=AsyncMock(side_effect=[{"status":"approved","verification_channel_id":10},{"status":"active"},steam])
     db.fetch=AsyncMock(return_value=[{"provider":"trucksbook"}]);db.execute=AsyncMock()
     strict={"trucksbook":{"status":"Linked — verification pending","id":"123"},"trucky":{"status":"Not linked"}}
-    with patch.dict(seq.os.environ,SELECT_ENV,clear=True),patch.object(workflow,"enabled",return_value=True),patch.object(provider_cards,"accounts",AsyncMock(return_value=strict)),patch.object(provider_cards,"haulmp_requested",AsyncMock(return_value=False)),patch.object(haulmp_link_review,"confirmable",AsyncMock(return_value=False)),patch.object(driver_number_integration,"assigned_number",return_value=14),patch.object(seq,"selection",AsyncMock(return_value=("trucksbook",))),patch.object(seq,"choices",AsyncMock(return_value=())),patch.object(seq,"staff_approval_valid",AsyncMock(return_value=True)) as approved:
+    with patch.dict(seq.os.environ,SELECT_ENV,clear=True),patch.object(workflow,"enabled",return_value=True),patch.object(provider_cards,"accounts",AsyncMock(return_value=strict)),patch.object(provider_cards,"haulmp_requested",AsyncMock(return_value=False)),patch.object(haulmp_link_review,"confirmable",AsyncMock(return_value=False)),patch.object(driver_number_integration,"assigned_number",return_value=14),patch.object(seq,"selection",AsyncMock(return_value=("trucksbook",))),patch.object(seq,"choices",AsyncMock(return_value=())),patch.object(seq,"automatic_finish_ready",AsyncMock(return_value=False)),patch.object(seq,"staff_approval_valid",AsyncMock(return_value=True)) as approved:
         assert await workflow.complete_if_ready(db,42,10)
         approved.assert_awaited_once()
         completion=next(c for c in db.execute.await_args_list if "UPDATE driver_verifications" in c.args[0])
@@ -349,7 +349,7 @@ async def test_existing_haulmp_only_driver_can_finish_staff_approved_onboarding_
     db.fetchrow=AsyncMock(side_effect=[{"status":"pending","verification_channel_id":10},{"status":"pending"},steam])
     db.fetch=AsyncMock(return_value=[]);db.execute=AsyncMock()
     strict={"trucksbook":{"status":"Not linked"},"trucky":{"status":"Not linked"}}
-    with patch.dict(seq.os.environ,SELECT_ENV,clear=True),patch.object(workflow,"enabled",return_value=True),patch.object(provider_cards,"accounts",AsyncMock(return_value=strict)),patch.object(provider_cards,"haulmp_requested",AsyncMock(return_value=True)),patch.object(haulmp_link_review,"confirmable",AsyncMock(return_value=False)),patch.object(driver_number_integration,"assigned_number",return_value=14),patch.object(seq,"selection",AsyncMock(return_value=("haulmp",))),patch.object(seq,"choices",AsyncMock(return_value=())),patch.object(seq,"staff_approval_valid",AsyncMock(return_value=True)):
+    with patch.dict(seq.os.environ,SELECT_ENV,clear=True),patch.object(workflow,"enabled",return_value=True),patch.object(provider_cards,"accounts",AsyncMock(return_value=strict)),patch.object(provider_cards,"haulmp_requested",AsyncMock(return_value=True)),patch.object(haulmp_link_review,"confirmable",AsyncMock(return_value=False)),patch.object(driver_number_integration,"assigned_number",return_value=14),patch.object(seq,"selection",AsyncMock(return_value=("haulmp",))),patch.object(seq,"choices",AsyncMock(return_value=())),patch.object(seq,"automatic_finish_ready",AsyncMock(return_value=False)),patch.object(seq,"staff_approval_valid",AsyncMock(return_value=True)):
         assert await workflow.complete_if_ready(db,42,10)
         completion=next(c for c in db.execute.await_args_list if "UPDATE driver_verifications" in c.args[0])
         assert completion.args[1:]==(42,10,True)
@@ -363,7 +363,7 @@ def test_new_applicant_reservation_is_not_staff_confirmation_or_mileage_verifica
     assert not seq.can_reserve_number(pending)
     assert not seq.can_confirm(pending)
     assert '$getnumber' in flow.instruction(pending).description
-    assert 'staff must approve Step 5' in flow.instruction(pending).description
+    assert 'After reservation, use `!finishlinking`' in flow.instruction(pending).description
     numbered=dict(pending,assigned_driver_number=17)
     assert seq.stage(numbered)==5 and not seq.can_confirm(numbered)
     assert '!skipnumber' in flow.instruction(numbered).description
@@ -374,3 +374,43 @@ def test_new_applicant_reservation_is_not_staff_confirmation_or_mileage_verifica
     assert not seq.can_request_number(dict(pending,selected_sources=()))
     assert not seq.can_request_number(dict(view(tb='Linked'),selected_sources=('trucksbook','trucky')))
     assert not seq.can_request_number(dict(view(skipped=seq.ORDER),selected_sources=seq.ORDER))
+
+
+@pytest.mark.asyncio
+async def test_normal_membership_linking_finishes_without_staff_or_mileage_grant():
+    import unified_registration_workflow_v2 as workflow
+    import provider_cards,haulmp_link_review,driver_number_integration
+    steam={"steam_id64":"76561198888888888","verified_at":"timestamp"}
+    db=DB()
+    db.fetch=AsyncMock(return_value=[{"provider":"trucksbook"}]);db.execute=AsyncMock()
+    strict={"trucksbook":{"status":"Linked — verification pending","id":"123"},"trucky":{"status":"Not linked","id":None}}
+    def reset():
+        db.fetchrow=AsyncMock(side_effect=[{"status":"pending","verification_channel_id":10},{"status":"pending"},steam])
+        db.execute.reset_mock()
+    reset()
+    with patch.dict(seq.os.environ,SELECT_ENV,clear=True),patch.object(workflow,"enabled",return_value=True),patch.object(provider_cards,"accounts",AsyncMock(return_value=strict)),patch.object(provider_cards,"haulmp_requested",AsyncMock(return_value=False)) as hmp,patch.object(provider_cards,"haulmp_public_claim",AsyncMock(return_value=None)) as claim,patch.object(haulmp_link_review,"confirmable",AsyncMock(return_value=False)),patch.object(driver_number_integration,"assigned_number",return_value=14),patch.object(seq,"selection",AsyncMock(return_value=("trucksbook",))) as selected,patch.object(seq,"choices",AsyncMock(return_value=())),patch.object(seq,"staff_approval_valid",AsyncMock(return_value=False)) as approval:
+        assert await workflow.complete_if_ready(db,42,10)
+        approval.assert_not_awaited()
+        completion=next(c for c in db.execute.await_args_list if "UPDATE driver_verifications" in c.args[0])
+        assert completion.args[1:]==(42,10,True) # exclude onboarding-only receipt from credit
+        assert not any("ownership_confirmed" in c.args[0] or "verified_at=" in c.args[0] or "miles" in c.args[0] for c in db.execute.await_args_list)
+        reset();selected.return_value=("trucky",)
+        assert not await workflow.complete_if_ready(db,42,10)
+        db.execute.assert_not_awaited()
+        # HMP-only must have actual unique roster checked stable ID.
+        reset();selected.return_value=("haulmp",);hmp.return_value=True;db.fetch.return_value=[]
+        assert not await workflow.complete_if_ready(db,42,10)
+        reset();claim.return_value=("uuid","handle")
+        assert await workflow.complete_if_ready(db,42,10)
+        completion=next(c for c in db.execute.await_args_list if "UPDATE driver_verifications" in c.args[0])
+        assert completion.args[1:]==(42,10,True)
+
+def test_auto_finish_stage_no_staff_required():
+    v=dict(view(tb="Linked",number=14),selected_sources=("trucksbook",),automatic_finish_ready=True)
+    assert seq.stage(v)==6 and seq.can_confirm(v)
+    assert not seq.eligible_provider(v)
+    assert '!finishlinking' in flow.instruction(v).description
+    assert '!skipnumber' not in flow.instruction(v).description
+    assert not seq.can_confirm(dict(v,assigned_driver_number=None))
+    assert not seq.can_confirm(dict(v,steam_status='Pending'))
+    assert not seq.can_confirm(dict(v,selected_sources=("trucksbook","trucky")))

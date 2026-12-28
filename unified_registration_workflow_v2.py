@@ -77,6 +77,7 @@ async def state(pool, user_id):
             verified_sources=()
             number=None
             staff_step5_approved=False
+            automatic_finish_ready=False
             if sequence:
                 from provider_cards import haulmp_requested,accounts as strict_accounts
                 from haulmp_link_review import confirmable
@@ -90,6 +91,8 @@ async def state(pool, user_id):
                 verified_sources=tuple(p for p in ('trucksbook','trucky') if strict[p]['status']=='Verified')
                 number=assigned_number(user_id)
                 if selection_enabled and session and session['status']!='cancelled' and profile and profile['status']!='suspended':
+                    automatic_finish_ready=await onboarding_sequence.automatic_finish_ready(
+                        conn,user_id,steam,number,selected,skipped,strict,haulmp_selected)
                     staff_step5_approved=await onboarding_sequence.staff_approval_valid(
                         conn,user_id,session['verification_channel_id'],steam,number,selected,skipped,strict,haulmp_selected)
             legacy = None
@@ -117,13 +120,13 @@ async def state(pool, user_id):
     steam_verified = bool(steam and steam['verified_at'] is not None)
     ready = bool(steam_verified and profile and profile['status'] == 'active'
                  and session and session['status'] == 'approved'
-                 and (haulmp_verified or staff_step5_approved or any(a['status'] in ('Linked', 'Verified') for a in accounts.values())))
+                 and (haulmp_verified or automatic_finish_ready or staff_step5_approved or any(a['status'] in ('Linked', 'Verified') for a in accounts.values())))
     return dict(session=dict(session) if session else None,
                 steam_id64=steam['steam_id64'] if steam_verified else None,
                 steam_status='Verified' if steam_verified else 'Pending' if steam_pending else 'Not Linked',
                 accounts=accounts, ready=ready,haulmp_requested=haulmp_selected,haulmp_verified=haulmp_verified,
                 onboarding_sequence=sequence,skipped_sources=skipped,verified_sources=verified_sources,
-                assigned_driver_number=number,staff_step5_approved=staff_step5_approved,
+                assigned_driver_number=number,staff_step5_approved=staff_step5_approved,automatic_finish_ready=automatic_finish_ready,
                 **({'selected_sources':selected} if selection_enabled else {}))
 
 
@@ -211,10 +214,17 @@ async def complete_if_ready(pool, user_id, channel_id=None):
                       'assigned_driver_number':assigned_number(user_id)}
                 if not onboarding_sequence.can_confirm(gate):
                     if not onboarding_sequence.staff_step5_eligible(gate):return False
-                    gate['staff_step5_approved']=await onboarding_sequence.staff_approval_valid(
-                        conn,user_id,channel_id,steam,gate['assigned_driver_number'],gate['selected_sources'],
+                    gate['automatic_finish_ready']=await onboarding_sequence.automatic_finish_ready(
+                        conn,user_id,steam,gate['assigned_driver_number'],gate['selected_sources'],
                         gate['skipped_sources'],strict,gate['haulmp_requested'])
+                    if not gate['automatic_finish_ready']:
+                        gate['staff_step5_approved']=await onboarding_sequence.staff_approval_valid(
+                            conn,user_id,channel_id,steam,gate['assigned_driver_number'],gate['selected_sources'],
+                            gate['skipped_sources'],strict,gate['haulmp_requested'])
                     if not onboarding_sequence.can_confirm(gate):return False
+                    # Legacy field name: this receipt is onboarding-only and
+                    # excluded from company TB mileage routing. Do not imply a
+                    # staff action when the automatic membership gate succeeded.
                     staff_bypass=True
             if not links and not staff_bypass:
                 from haulmp_link_review import confirmable

@@ -684,8 +684,10 @@ async def refresh_unified_registration(discord_user_id):
             number_copy=f"{view['assigned_driver_number']:03d} • retained; no $getnumber needed."
             if view.get('staff_step5_approved'):
                 number_copy+="\nStep 5 approved by A&T staff."
+            elif onboarding_sequence.can_confirm(view):
+                number_copy+="\nReady to finish linking."
             elif onboarding_sequence.staff_step5_eligible(view):
-                number_copy+="\nAuthorised recruitment staff: `!skipnumber` in this room to approve Step 5."
+                number_copy+="\nIf stuck, ask authorised staff to use `!skipnumber`."
             embed.add_field(name="Driver number — already assigned",value=number_copy,inline=False)
         embed.set_footer(text="Linked records your chosen provider account. Verified requires ownership evidence. Mileage is processed separately.")
         message_id = session.get("verification_message_id")
@@ -766,7 +768,7 @@ async def choose_onboarding_sources(ctx,providers):
     if not await onboarding_sequence.select(db_pool,ctx.author.id,ctx.channel.id,providers,current):
         await ctx.reply("Could not save your platform choices. Use !providers to choose again.",mention_author=False);return
     ordered=[onboarding_controls.LABELS[p] for p in onboarding_sequence.ORDER if p in providers]
-    await ctx.reply("Platforms selected: "+(", ".join(ordered) if ordered else "None")+". Existing account links and history are retained. Follow the numbered steps; reserve a number, then staff can approve Step 5 if independent tracking checks are pending.",mention_author=False)
+    await ctx.reply("Platforms selected: "+(", ".join(ordered) if ordered else "None")+". Existing account links and history are retained. Follow the numbered steps; reserve a number, then use !finishlinking. Staff can help if the account checks stall.",mention_author=False)
     await refresh_unified_registration(ctx.author.id)
 
 
@@ -1219,8 +1221,7 @@ async def handle_onboarding_getnumber(message,number_source):
             print(f"ONBOARDING NICKNAME UPDATE FAILED: {type(error).__name__}",flush=True)
     nickname_status=("Nickname updated." if renamed else "Number retained; owner nickname unchanged." if member.id==message.guild.owner_id
                      else "Nickname could not be updated. Ask Management to check the bot's Manage Nicknames permission and role order; retry $getnumber to reapply.")
-    next_action=("Use !finishlinking when ready." if onboarding_sequence.eligible_provider(view) or view.get('staff_step5_approved')
-                 else "Ask authorised A&T recruitment staff to approve Step 5 with !skipnumber in this room, then use !finishlinking. Mileage verification is separate.")
+    next_action="Use !finishlinking when ready. If the account checks stall, authorised staff can help. Mileage verification is separate."
     await message.reply(f"Driver number {number:03d} reserved. {nickname_status} No role granted. {next_action}",mention_author=False)
     await refresh_unified_registration(member.id);return True
 
@@ -9917,7 +9918,7 @@ async def choose_providers_command(ctx,*,platforms:str=None):
     if defaults is None:defaults=onboarding_sequence.selection_defaults(current)
     await ctx.reply(embed=onboarding_flow.panel('🧭 CHOOSE YOUR TRACKING PLATFORMS',
         'Select every platform you use. Existing linked accounts stay connected. The bot follows TrucksBook → Trucky → HaulMP.\n\n'
-        'No menu? Type `!providers trucksbook trucky haulmp` with your choices, or `!providers none`. Keep at least one connected tracker; staff can approve Step 5 if tracking checks are pending.'),
+        'No menu? Type `!providers trucksbook trucky haulmp` with your choices, or `!providers none`. Keep at least one connected tracker; then reserve your number and finish linking.'),
         view=onboarding_controls.selection_view(ctx.author.id,ctx.channel.id,defaults),mention_author=False)
 
 

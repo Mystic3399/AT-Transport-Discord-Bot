@@ -92,8 +92,7 @@ def can_reserve_number(view):
 
 def can_request_number(view):
     # Reserving a unique number is not an ownership proof or role handoff.
-    # A connected applicant can reserve before staff review, but completion
-    # still requires independently verified ownership OR a valid staff receipt.
+    # Reservation is independent from account ownership and role handoff.
     selected=selected_order(view)
     return (can_reserve_number(view) or
             (view.get('steam_status')=='Verified' and selected is not None
@@ -110,7 +109,7 @@ def staff_step5_eligible(view):
 def can_confirm(view):
     if can_reserve_number(view) and assigned_number(view.get('assigned_driver_number')):
         return True
-    return bool(view.get('staff_step5_approved') and staff_step5_eligible(view))
+    return bool((view.get('automatic_finish_ready') or view.get('staff_step5_approved')) and staff_step5_eligible(view))
 
 def staff_step5_fingerprint(steam,number,selected,skipped,strict,haulmp_claim):
     """Bound approval to exact current identities, number and platform choices.
@@ -130,6 +129,17 @@ def staff_step5_fingerprint(steam,number,selected,skipped,strict,haulmp_claim):
         return None
     payload=[str(steam['steam_id64']),str(steam['verified_at']),number,list(selected),sorted(skipped),accounts]
     return hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+async def automatic_finish_ready(conn,user,steam,number,selected,skipped,strict,haulmp_requested):
+    """Require a current, concrete, nonconflicting membership-linked account.
+    The fingerprint covers the exact saved choices and identifiers, not proof of
+    ownership. HaulMP is only accepted with its unique roster-checked claim.
+    """
+    if not steam or not assigned_number(number) or selected is None:return False
+    from provider_cards import haulmp_public_claim
+    claim=await haulmp_public_claim(conn,user) if haulmp_requested else None
+    return bool(staff_step5_fingerprint(steam,number,selected,skipped,strict,claim))
 
 async def staff_approval_valid(conn,user,channel,steam,number,selected,skipped,strict,haulmp_requested):
     if not assigned_number(number) or selected is None or not steam or not steam.get('verified_at') or not steam.get('steam_id64'):return False

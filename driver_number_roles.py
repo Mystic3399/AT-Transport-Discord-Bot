@@ -25,7 +25,7 @@ async def complete_onboarding_handoff(ctx, pool, guild_id, registration):
             session = view.get("session")
             if (not view["ready"] or view["steam_status"] != "Verified"
                     or not session or session["verification_channel_id"] != ctx.channel.id
-                    or not (view.get("haulmp_verified") or view.get("staff_step5_approved") or any(view["accounts"][p]["status"] in ("Linked", "Verified")
+                    or not (view.get("haulmp_verified") or view.get("automatic_finish_ready") or view.get("staff_step5_approved") or any(view["accounts"][p]["status"] in ("Linked", "Verified")
                                for p in ("trucksbook", "trucky")))):
                 return False
             async with pool.acquire() as conn:

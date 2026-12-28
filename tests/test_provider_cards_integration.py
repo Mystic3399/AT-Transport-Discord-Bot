@@ -104,7 +104,8 @@ async def test_number_reserve_and_repeat_no_roles():
         assert await handler(msg,book);assert book.assignments==0
         state.return_value=view(False)
         assert await handler(msg,book);assert book.assignments==1
-        assert '!skipnumber' in msg.reply.await_args.args[0]
+        assert '!finishlinking' in msg.reply.await_args.args[0]
+        assert '!skipnumber' not in msg.reply.await_args.args[0]
         assert 'Nickname updated' in msg.reply.await_args.args[0]
         book.apply_nickname.assert_awaited_once_with(member,17)
         assert await handler(msg,book);assert book.assignments==1

@@ -131,7 +131,7 @@ def sequence_instruction(view):
     if step==0:
         return panel('🧭 CHOOSE YOUR TRACKING PLATFORMS',
             'Choose every platform you use in the menu below. Existing accounts are retained. The bot guides you in order: TrucksBook → Trucky → HaulMP.\n\n'
-            'Skip only additional platforms you do not use. Existing accounts remain connected. Connect at least one platform; staff can review Step 5 if independent mileage checks are still pending. To change choices later, type:\n```\n!providers\n```\n'
+            'Skip only additional platforms you do not use. Existing accounts remain connected. Connect at least one platform; when your number is reserved, finish linking. Staff can help if you get stuck. To change choices later, type:\n```\n!providers\n```\n'
             'No devices or roles are changed by this choice.')
     if step==1:
         return panel('🔐 STEP 1 OF 6 • Connect Steam (required)',
@@ -178,7 +178,7 @@ def sequence_instruction(view):
         if onboarding_sequence.can_request_number(view):
             details+='Your connected accounts are ready for number reservation. Copy this command to reserve your unique driver number:\n```\n$getnumber\n```\nNo Driver role is granted yet.'
             if not onboarding_sequence.eligible_provider(view):
-                details+='\nAfter reservation, authorised A&T recruitment staff must approve Step 5 before you can finish linking. Mileage verification is separate.'
+                details+='\nAfter reservation, use `!finishlinking`. Mileage verification is separate; ask staff only if you get stuck.'
         else:
             details+='Verify Steam, complete every selected platform choice and connect at least one tracking account first. You can add a source via `!providers` without disconnecting existing accounts.'
         return panel('🔢 STEP 5 OF 6 • Reserve driver number (required)',details)
