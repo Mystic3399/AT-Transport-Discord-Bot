@@ -9,9 +9,9 @@ LABELS={'trucksbook':'TrucksBook','trucky':'Trucky','haulmp':'HaulMP'}
 _callbacks={}
 
 
-def configure(*,select_sources,submit_provider,guild_id):
+def configure(*,select_sources,submit_provider,guild_id,skip_provider=None):
     _callbacks.update(select_sources=select_sources,submit_provider=submit_provider,
-                      guild_id=guild_id)
+                      guild_id=guild_id,skip_provider=skip_provider)
 
 
 def own_room(interaction,user_id,channel_id):
@@ -107,7 +107,7 @@ class ProviderEntry(discord.ui.DynamicItem[discord.ui.Button],template=r'at:onbo
     def __init__(self,user_id,channel_id,provider):
         self.user_id,self.channel_id,self.provider=user_id,channel_id,provider
         suffix='username' if provider=='haulmp' else 'ID'
-        super().__init__(discord.ui.Button(label=f'Enter {LABELS[provider]} {suffix}',style=discord.ButtonStyle.primary,
+        super().__init__(discord.ui.Button(label=f'Connect {LABELS[provider]}',style=discord.ButtonStyle.primary,
             custom_id=f'at:onboard:entry:{user_id}:{channel_id}:{provider}'))
 
     @classmethod
@@ -121,6 +121,27 @@ class ProviderEntry(discord.ui.DynamicItem[discord.ui.Button],template=r'at:onbo
             await deny(interaction);return
         await interaction.response.send_modal(ProviderModal(self.user_id,self.channel_id,self.provider))
 
+
+
+class ProviderSkip(discord.ui.DynamicItem[discord.ui.Button],template=r'at:onboard:skip:(?P<user_id>[0-9]+):(?P<channel_id>[0-9]+):(?P<provider>trucksbook|trucky|haulmp)'):
+    def __init__(self,user_id,channel_id,provider):
+        self.user_id,self.channel_id,self.provider=user_id,channel_id,provider
+        super().__init__(discord.ui.Button(label=f'Skip {LABELS[provider]}',style=discord.ButtonStyle.secondary,
+            custom_id=f'at:onboard:skip:{user_id}:{channel_id}:{provider}'))
+
+    @classmethod
+    async def from_custom_id(cls,interaction,item,match):
+        return cls(int(match['user_id']),int(match['channel_id']),match['provider'])
+
+    async def callback(self,interaction):
+        if not own_room(interaction,self.user_id,self.channel_id):
+            await deny(interaction);return
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            await _callbacks['skip_provider'](InteractionReply(interaction),self.provider)
+        except Exception as error:
+            print(f'ONBOARDING SKIP BUTTON FAILED: {type(error).__name__}',flush=True)
+            await interaction.followup.send('Could not skip this step. Try !skip in your private room.',ephemeral=True)
 
 def selection_view(user_id,channel_id,defaults=()):
     view=discord.ui.View(timeout=None)
@@ -137,5 +158,6 @@ def view_for(user_id,channel_id,state):
     if step in (2,3,4):
         view=discord.ui.View(timeout=None)
         view.add_item(ProviderEntry(user_id,channel_id,seq.ORDER[step-2]))
+        view.add_item(ProviderSkip(user_id,channel_id,seq.ORDER[step-2]))
         return view
     return None

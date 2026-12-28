@@ -198,3 +198,37 @@ async def test_skip_additional_preserves_connected_accounts():
         assert 'TrucksBook, Trucky, HaulMP' in ctx.reply.await_args.args[0]
         await ns['choose_onboarding_sources'](ctx,['trucky'])
         assert save.await_args.args[3]==['trucky']
+
+@pytest.mark.asyncio
+async def test_normal_flow_uses_connect_and_skip_button_for_each_platform():
+    v=state(seq.ORDER)
+    with patch.object(seq,'selection_enabled',lambda:True):
+        for index,p in enumerate(seq.ORDER):
+            v['skipped_sources']=seq.ORDER[:index]
+            page=controls.view_for(10,20,v)
+            assert seq.stage(v)==index+2
+            assert isinstance(page.children[0],controls.ProviderEntry)
+            assert isinstance(page.children[1],controls.ProviderSkip)
+            assert page.children[0].item.label=='Connect '+controls.LABELS[p]
+            assert page.children[1].item.label=='Skip '+controls.LABELS[p]
+            assert page.children[1].provider==p
+        v['skipped_sources']=seq.ORDER
+        assert controls.view_for(10,20,v) is None
+
+@pytest.mark.asyncio
+async def test_skip_button_is_bound_to_actor_room_and_exact_current_provider():
+    skip=AsyncMock();controls.configure(select_sources=AsyncMock(),submit_provider=AsyncMock(),skip_provider=skip,guild_id=30)
+    button=controls.ProviderSkip(10,20,'trucksbook')
+    bad=interaction(user=11);await button.callback(bad);skip.assert_not_called()
+    good=interaction();await button.callback(good);assert skip.await_args.args[1]=='trucksbook'
+    ctx=NS(author=NS(id=10),channel=NS(id=20),reply=AsyncMock())
+    v=state(seq.ORDER)
+    refresh=AsyncMock()
+    cmd=actual('skip_onboarding_provider_button',dict(onboarding_sequence=seq,onboarding_controls=controls,db_pool=object(),onboarding_selection_state=AsyncMock(return_value=v),refresh_unified_registration=refresh))
+    with patch.object(seq,'skip',AsyncMock(return_value=True)) as skip_stage:
+        await cmd(ctx,'trucky');skip_stage.assert_not_awaited()
+        await cmd(ctx,'trucksbook');skip_stage.assert_awaited_once()
+        refresh.assert_awaited_once_with(10)
+        v['skipped_sources']=('trucksbook',)
+        await cmd(ctx,'trucksbook');assert skip_stage.await_count==1
+        await cmd(ctx,'trucky');assert skip_stage.await_count==2

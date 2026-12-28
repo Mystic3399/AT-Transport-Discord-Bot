@@ -141,23 +141,23 @@ def sequence_instruction(view):
     if step==2:
         return panel('🚛 STEP 2 OF 6 • TrucksBook (optional)',
             '**1.** Open your own TrucksBook profile.\n**2.** Copy only the number after /profile/ in the URL.\n'
-            '**3.** Tap **Enter TrucksBook ID** if shown, or copy this command and add your number after a space:\n```\n!trucksbook\n```\nUse `!trucksbook YOUR_ID` (example: `!trucksbook 123456`).\n\n'
+            '**3.** Tap **Connect TrucksBook** if shown, or copy this command and add your number after a space:\n```\n!trucksbook\n```\nUse `!trucksbook YOUR_ID` (example: `!trucksbook 123456`).\n\n'
             'The bot checks your A&T membership. Linking is not ownership verification. '
-            'Do not use TrucksBook? Type `!skip`.')
+            'Do not use TrucksBook? Press **Skip TrucksBook** (or type `!skip`).')
     if step==3:
         return panel('🚚 STEP 3 OF 6 • Trucky (optional)',
             '**1.** Open your own Trucky Hub profile/account.\n**2.** Find your numeric account ID.\n'
-            '**3.** Tap **Enter Trucky ID** if shown, or copy this command and add your number after a space:\n```\n!trucky\n```\nUse `!trucky YOUR_ID` (example: `!trucky 209123`).\n\n'
+            '**3.** Tap **Connect Trucky** if shown, or copy this command and add your number after a space:\n```\n!trucky\n```\nUse `!trucky YOUR_ID` (example: `!trucky 209123`).\n\n'
             'The bot checks A&T membership. Independent ownership verification is separate. '
-            'Do not use Trucky? Type `!skip`.')
+            'Do not use Trucky? Press **Skip Trucky** (or type `!skip`).')
     if step==4:
         from provider_cards import haulmp_public_reporting_active
         return panel('🌐 STEP 4 OF 6 • HaulMP (optional)',
             '**1.** Sign in to your own HaulMP account and join A&T.\n'
-            '**2.** Tap **Enter HaulMP username** if shown, or copy this command and add your exact username or official forum profile URL after a space:\n```\n!haulmp\n```\n'
+            '**2.** Tap **Connect HaulMP** if shown, or copy this command and add your exact username or official forum profile URL after a space:\n```\n!haulmp\n```\n'
             '**3.** The bot checks your exact username against the public A&T roster. '
             + ('Public mileage reporting is separate from verified mileage credit, which requires a secure account link.\n\n' if haulmp_public_reporting_active() else 'Mileage tracking will require a secure account-linking API.\n\n') +
-            'A username or forum link alone cannot verify identity or award mileage. Do not use HaulMP? Type `!skip`.')
+            'A username or forum link alone cannot verify identity or award mileage. Do not use HaulMP? Press **Skip HaulMP** (or type `!skip`).')
     labels={'trucksbook':'TrucksBook','trucky':'Trucky','haulmp':'HaulMP'}
     rows=[]
     for provider in onboarding_sequence.ORDER:
@@ -180,7 +180,7 @@ def sequence_instruction(view):
             if not onboarding_sequence.eligible_provider(view):
                 details+='\nAfter reservation, use `!finishlinking`. Mileage verification is separate; ask staff only if you get stuck.'
         else:
-            details+='Verify Steam, complete every selected platform choice and connect at least one tracking account first. You can add a source via `!providers` without disconnecting existing accounts.'
+            details+='Verify Steam, complete every selected platform choice and connect at least one tracking account first. If you skipped a platform by mistake, use `!providers reset` to revisit it. Existing accounts stay connected.'
         return panel('🔢 STEP 5 OF 6 • Reserve driver number (required)',details)
     details+=f"**Assigned driver number:** {view['assigned_driver_number']:03d} • retained automatically. No `$getnumber` needed.\n\n"
     if view.get('staff_step5_approved'):

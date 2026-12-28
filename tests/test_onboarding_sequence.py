@@ -414,3 +414,19 @@ def test_auto_finish_stage_no_staff_required():
     assert not seq.can_confirm(dict(v,assigned_driver_number=None))
     assert not seq.can_confirm(dict(v,steam_status='Pending'))
     assert not seq.can_confirm(dict(v,selected_sources=("trucksbook","trucky")))
+
+@pytest.mark.asyncio
+async def test_fresh_room_defaults_to_each_platform_without_picker():
+    db=DB();db.fetchrow=AsyncMock(return_value=None);db.execute=AsyncMock()
+    assert await seq.effective_selection(db,42,10)==seq.ORDER
+    v=dict(view(),selected_sources=await seq.effective_selection(db,42,10))
+    assert seq.stage(v)==2
+    v['skipped_sources']=('trucksbook',)
+    assert seq.stage(v)==3
+    v['accounts']['trucky']['status']='Linked'
+    assert seq.stage(v)==4
+    v['skipped_sources']=('trucksbook','haulmp')
+    assert seq.stage(v)==5 and seq.can_request_number(v)
+    await seq.mark_finished(db,42,10)
+    assert 'INSERT INTO driver_onboarding_selections' in db.execute.await_args.args[0]
+    assert db.execute.await_args.args[1:]==(42,10,list(seq.ORDER))

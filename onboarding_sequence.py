@@ -42,6 +42,12 @@ async def selection(conn,user,channel):
        WHERE discord_user_id=$1 AND verification_channel_id=$2""",user,channel)
     return tuple(p for p in ORDER if p in row['providers']) if row is not None else None
 
+async def effective_selection(conn,user,channel):
+    # The normal flow needs no picker: unconfigured rooms walk all optional
+    # platforms in order. Explicit legacy choices remain intact.
+    current=await selection(conn,user,channel)
+    return ORDER if current is None else current
+
 def selection_defaults(view):
     """Use existing links as picker defaults; never infer an ownership proof."""
     previous=view.get('selected_sources')
@@ -164,7 +170,7 @@ async def approve_staff_step5(pool,user,channel,actor):
             if not profile or profile['status']=='suspended' or not await room_editable(conn,user,channel):return False
             steam=await conn.fetchrow("SELECT steam_id64,verified_at FROM unified_steam_links WHERE discord_user_id=$1 FOR UPDATE",user)
             number=get_number(user)
-            selected=await selection(conn,user,channel)
+            selected=await effective_selection(conn,user,channel)
             skipped=await choices(conn,user,channel)
             strict=await accounts(conn,user)
             claim=await haulmp_public_claim(conn,user) if await haulmp_requested(conn,user) else None
@@ -193,14 +199,15 @@ async def room_editable(conn,user,channel):
           WHERE f.discord_user_id=$1 AND f.channel_id=$2 AND f.completion_message_id IS NOT NULL))""",user,channel))
 
 async def mark_finished(conn,user,channel):
-    await conn.execute("""UPDATE driver_onboarding_selections SET finished_at=COALESCE(finished_at,NOW())
-      WHERE discord_user_id=$1 AND verification_channel_id=$2""",user,channel)
+    await conn.execute("""INSERT INTO driver_onboarding_selections(discord_user_id,verification_channel_id,providers,finished_at)
+      VALUES($1,$2,$3,NOW()) ON CONFLICT(discord_user_id,verification_channel_id)
+      DO UPDATE SET finished_at=COALESCE(driver_onboarding_selections.finished_at,NOW())""",user,channel,list(ORDER))
 
 async def locked_provider_stage_allowed(conn,user,channel,provider):
     """Recheck the chosen ordered stage inside the registration row lock."""
     if not selection_enabled():return True
     if not await room_editable(conn,user,channel):return False
-    selected=await selection(conn,user,channel)
+    selected=await effective_selection(conn,user,channel)
     if selected is None or provider not in selected:return False
     skipped=await choices(conn,user,channel)
     if provider in skipped:return False
@@ -254,7 +261,7 @@ async def skip(pool,user,channel,view):
             if not await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM unified_steam_links
                 WHERE discord_user_id=$1 AND verified_at IS NOT NULL)""",user):return False
             if selection_enabled():
-                selected=await selection(conn,user,channel)
+                selected=await effective_selection(conn,user,channel)
                 if selected is None or provider not in selected:return False
                 if not await room_editable(conn,user,channel):return False
             await conn.execute("""INSERT INTO driver_onboarding_skips(discord_user_id,verification_channel_id,provider)

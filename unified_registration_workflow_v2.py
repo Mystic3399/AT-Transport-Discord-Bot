@@ -86,7 +86,7 @@ async def state(pool, user_id):
                 haulmp_verified=bool(haulmp_selected and session and await confirmable(conn,user_id,session['verification_channel_id']))
                 skipped=await onboarding_sequence.choices(conn,user_id,session['verification_channel_id']) if session else ()
                 if selection_enabled and session:
-                    selected=await onboarding_sequence.selection(conn,user_id,session['verification_channel_id'])
+                    selected=await onboarding_sequence.effective_selection(conn,user_id,session['verification_channel_id'])
                 strict=await strict_accounts(conn,user_id)
                 verified_sources=tuple(p for p in ('trucksbook','trucky') if strict[p]['status']=='Verified')
                 number=assigned_number(user_id)
@@ -206,7 +206,7 @@ async def complete_if_ready(pool, user_id, channel_id=None):
                 actual={p:{'status': 'Linked' if a['status']=='Linked — verification pending' else a['status']}
                         for p,a in strict.items() if p in onboarding_sequence.ORDER[:2]}
                 gate={'steam_status':'Verified','accounts':actual,
-                      'selected_sources':await onboarding_sequence.selection(conn,user_id,channel_id),
+                      'selected_sources':await onboarding_sequence.effective_selection(conn,user_id,channel_id),
                       'skipped_sources':await onboarding_sequence.choices(conn,user_id,channel_id),
                       'verified_sources':tuple(p for p in onboarding_sequence.ORDER[:2] if strict[p]['status']=='Verified'),
                       'haulmp_requested':await haulmp_requested(conn,user_id),

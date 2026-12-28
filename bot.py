@@ -772,6 +772,17 @@ async def choose_onboarding_sources(ctx,providers):
     await refresh_unified_registration(ctx.author.id)
 
 
+async def skip_onboarding_provider_button(ctx,provider):
+    current=await onboarding_selection_state(ctx)
+    if current is None:return
+    if not onboarding_sequence.provider_stage_allowed(current,provider):
+        await ctx.reply("That step has already passed. Follow the latest numbered step.",mention_author=False);return
+    if not await onboarding_sequence.skip(db_pool,ctx.author.id,ctx.channel.id,current):
+        await ctx.reply("Could not skip this step. Follow the latest numbered step or retry !skip.",mention_author=False);return
+    await ctx.reply(f"{onboarding_controls.LABELS[provider]} skipped. Moving to your next step.",mention_author=False)
+    await refresh_unified_registration(ctx.author.id)
+
+
 async def submit_onboarding_provider(ctx,provider,account_id):
     current=await onboarding_selection_state(ctx)
     if current is None:return
@@ -1229,8 +1240,8 @@ async def handle_onboarding_getnumber(message,number_source):
 class ATCommandBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(TachographFlip, CareerButton, ProviderCardSelect, ProviderCardHistory,
-                               onboarding_controls.ProviderSelect,onboarding_controls.ProviderEntry,onboarding_controls.ProviderNone)
-        onboarding_controls.configure(select_sources=choose_onboarding_sources,submit_provider=submit_onboarding_provider,
+                               onboarding_controls.ProviderSelect,onboarding_controls.ProviderEntry,onboarding_controls.ProviderNone,onboarding_controls.ProviderSkip)
+        onboarding_controls.configure(select_sources=choose_onboarding_sources,submit_provider=submit_onboarding_provider,skip_provider=skip_onboarding_provider_button,
                                      guild_id=GUILD_ID)
         await website_company_bridge.onboarding_startup_probe()
         self.add_view(staff_copyembed.CopyTextView(GUILD_ID))
@@ -9910,16 +9921,15 @@ async def choose_providers_command(ctx,*,platforms:str=None):
     if current is None:return
     if platforms is not None:
         values=[p.strip().casefold() for p in platforms.replace(',',' ').split()]
+        if values==['reset']:values=list(onboarding_sequence.ORDER)
         if values==['none']:values=[]
         if any(p not in onboarding_sequence.ORDER for p in values) or len(values)!=len(set(values)):
-            await ctx.reply("Use `!providers trucksbook trucky haulmp` with the platforms you use, or `!providers none`. Existing links are not removed.",mention_author=False);return
+            await ctx.reply("Use `!providers` to show your current step or `!providers reset` to revisit skipped platforms. Existing links are not removed.",mention_author=False);return
         await choose_onboarding_sources(ctx,values);return
-    defaults=current.get('selected_sources')
-    if defaults is None:defaults=onboarding_sequence.selection_defaults(current)
-    await ctx.reply(embed=onboarding_flow.panel('🧭 CHOOSE YOUR TRACKING PLATFORMS',
-        'Select every platform you use. Existing linked accounts stay connected. The bot follows TrucksBook → Trucky → HaulMP.\n\n'
-        'No menu? Type `!providers trucksbook trucky haulmp` with your choices, or `!providers none`. Keep at least one connected tracker; then reserve your number and finish linking.'),
-        view=onboarding_controls.selection_view(ctx.author.id,ctx.channel.id,defaults),mention_author=False)
+    # No multi-select is required. Repost only the current step.
+    controls=onboarding_controls.view_for(ctx.author.id,ctx.channel.id,current)
+    kwargs={'view':controls} if controls is not None else {}
+    await ctx.reply(embed=onboarding_flow.instruction(current),mention_author=False,**kwargs)
 
 
 @bot.command(name="skipnumber")
