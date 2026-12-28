@@ -303,8 +303,8 @@ async def connections(conn,user,provider_status,*,discord_connected):
 def connection_names(profile,provider_status,discord_username,connection_status):
     """Use the platform's stored display name, never substitute an account ID.
 
-    Connection status is independently preserved. Website identities may be
-    private email addresses, so the website tile remains status-only.
+    Connection status is independently preserved. The Drivers Hub name comes
+    from the signed, current website profile link, never from a login email.
     """
     result={'Discord':discord_username}
     if connection_status.get('Steam')=='Verified':
@@ -313,6 +313,10 @@ def connection_names(profile,provider_status,discord_username,connection_status)
         account=provider_status.get(key,{})
         if account.get('status') not in (None,'Not linked'):
             result[label]=account.get('name')
+    if connection_status.get('Drivers Hub')=='Connected':
+        hub=[a for a in profile.get('linked_accounts',[]) if a.get('provider')=='Drivers Hub' and a.get('status')=='Linked']
+        if len(hub)==1:
+            result['Drivers Hub']=hub[0].get('name')
     return result
 
 def master_record(profile,connection_status,role):

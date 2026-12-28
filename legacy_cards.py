@@ -245,7 +245,7 @@ def render_master(name,record):
         label,colour=_status(status)
         name=_account_name(record.get("connection_names",{}).get(key))
         _text(img,(x,859,x+228,879),key.upper(),19,colour=BLUE,sans=True,min_size=14)
-        _text(img,(x,880,x+228,903),name or ("—" if key=="Drivers Hub" or status in (None,"Not linked") else "NAME UNAVAILABLE"),23,sans=True,min_size=13)
+        _text(img,(x,880,x+228,903),name or ("LINKED PROFILE" if key=="Drivers Hub" and status=="Connected" else "—" if status in (None,"Not linked","Status unavailable") else "NAME UNAVAILABLE"),23,sans=True,min_size=13)
         _text(img,(x,903,x+228,922),label,17,colour=colour,sans=True,min_size=11)
     _text(img,(1210,932,1496,961),"MODS MILEAGE TARGET MET" if record.get("eligible_mileage") else "MODS: 40K COMBINED REAL OR 60K TRUCKY RACE",18,colour=GOLD,sans=True,min_size=11)
     return output(img)

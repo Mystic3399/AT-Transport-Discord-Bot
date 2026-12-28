@@ -207,3 +207,25 @@ def test_names_render_all_editions_without_changing_account_status():
         assert art._account_name(value) is None
     assert art._account_name('MixedCase_Truck')=='MixedCase_Truck'
     assert art._account_name('Long'+('X'*200))=='Long'+('X'*96)
+
+
+def test_hub_identity_only_from_current_signed_profile_link():
+    profile={'real_miles':100,'trucky_race_miles':0,'linked_accounts':[{'provider':'Drivers Hub','name':'HubDemo','status':'Linked'}]}
+    status={'Drivers Hub':'Connected'}
+    names=pc.connection_names(profile,{},'discorddemo',status)
+    assert names['Drivers Hub']=='HubDemo'
+    master=pc.master_record(profile,status,'DEMO')
+    master['connection_names']=names
+    with patch.object(art,'_text',wraps=art._text) as text:
+        pc.render_combined('Demo',master)
+        assert 'HubDemo' in {c.args[2] for c in text.call_args_list}
+        profile['linked_accounts'][0]['name']='private@example.com'
+        master['connection_names']=pc.connection_names(profile,{},'discorddemo',status)
+        text.reset_mock()
+        pc.render_combined('Demo',master)
+        strings={c.args[2] for c in text.call_args_list}
+        assert 'private@example.com' not in strings and 'LINKED PROFILE' in strings
+    for state in ('Not linked','Status unavailable'):
+        assert 'Drivers Hub' not in pc.connection_names(profile,{},'discorddemo',{'Drivers Hub':state})
+    profile['linked_accounts'].append(dict(profile['linked_accounts'][0]))
+    assert 'Drivers Hub' not in pc.connection_names(profile,{},'discorddemo',status)
