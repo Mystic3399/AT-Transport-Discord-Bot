@@ -52,13 +52,15 @@ def test_master_and_haulmp_display_public_miles_separately_without_credit():
     with patch.object(art,'_text',wraps=art._text) as line:
         pc.render_combined('Demo',master)
         strings=[str(c.args[2]) for c in line.call_args_list]
-        assert {'39,999','59,999','500,000','PUBLIC / NOT CREDITED • STALE','PENDING'}<=set(strings)
+        assert {'39,999','59,999','500,000','SEPARATE TRACKER • STALE','PENDING'}<=set(strings)
         assert 'MODS: 40K COMBINED REAL OR 60K TRUCKY RACE' in strings
         assert master['real']==39999 and master['race']==Decimal('59999.99') and not master['eligible_mileage']
         line.reset_mock()
         pc.render('Demo','haulmp',{**r,'real_rank':None,'race_rank':None})
         strings=[str(c.args[2]) for c in line.call_args_list]
-        assert '500,000' in strings and 'PUBLIC REPORTED TOTAL • STALE' in strings and 'PUBLIC MILES • OWNERSHIP PENDING • NO CREDIT' in strings
+        assert '500,000' in strings and 'HAULMP REPORTED TOTAL • STALE' in strings and 'HAULMP TOTAL MILEAGE TRACKER' in strings
+        assert 'SEPARATE HAULMP TOTAL • NOT COMBINED WITH REAL / RACE' in strings
+        assert not any('OWNERSHIP PENDING' in x or 'NO CREDIT' in x for x in strings)
         assert 'REAL MILES' not in strings and 'RACE MILES' not in strings
 
 

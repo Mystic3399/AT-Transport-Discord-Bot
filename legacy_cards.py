@@ -317,9 +317,9 @@ def _career_rank(img,rank,base,race=False):
     colour=GOLD if race else BLUE
     _rank_art(img,(240,base-7,391,base+127),rank,race)
     label=(rank["name"].upper()+" • "+("RACE" if race else "REAL")) if rank else ("RACE UNAVAILABLE" if race else "REAL UNAVAILABLE")
-    _text(img,(426,base+2,743,base+28),label,29,colour=colour,italic=True,min_size=15)
-    _text(img,(409,base+29,784,base+65),(_num(rank["miles"])+" MI") if rank else "UNAVAILABLE",43,italic=True,metal=True,align="left",numbers=True)
-    _text(img,(409,base+69,785,base+91),_remaining(rank),23,colour=colour,italic=True,align="left",min_size=12)
+    _text(img,(426,base+2,743,base+28),label,29,colour=colour,sans=True,min_size=17)
+    _text(img,(409,base+29,784,base+65),(_num(rank["miles"])+" MI") if rank else "UNAVAILABLE",43,sans=True,align="left",min_size=19)
+    _text(img,(409,base+69,785,base+91),_remaining(rank),23,colour=colour,sans=True,align="left",min_size=15)
     _bar(img,(411,base+102,775,base+112),rank,colour)
 
 def render_career(name,profile,prefs,driver_number=None):
@@ -339,7 +339,7 @@ def render_career(name,profile,prefs,driver_number=None):
     _text(img,(249,696,568,748),label,43,italic=True,metal=True,min_size=17,numbers=True)
     reached=amount!="UNAVAILABLE" and goal!="UNAVAILABLE" and Decimal(str(monthly))>=Decimal(str(target))
     info="TARGET MET" if reached else ("TARGET UNAVAILABLE" if amount=="UNAVAILABLE" else f'{max(0,int(Decimal(str(target))-Decimal(str(monthly)))):,} MI TO TARGET')
-    _text(img,(584,700,800,726),info,27,colour=GREEN if reached else BLUE,italic=True,min_size=15)
+    _text(img,(584,700,800,726),info,27,colour=GREEN if reached else BLUE,sans=True,min_size=15)
     extra=str(profile.get("monthly_label") or "")+ (f" • {profile['target_streak']} MONTH STREAK" if profile.get("target_streak") else "")
     _text(img,(580,729,801,748),extra,18,colour=MUTED,sans=True,min_size=11)
     real_awards=set(profile.get("permanent_achievements") or ())
@@ -424,14 +424,14 @@ def render_history(name,source,record,page=0):
         for i,j in enumerate(entries):
             y=(283,421,558,697)[i]
             day,time=_stamp(j.get("deliveredAt"))
-            _text(img,(545,y+10,789,y+53),day,30,italic=True,min_size=16,numbers=True)
-            _text(img,(545,y+54,789,y+86),time,24,italic=True,min_size=13,numbers=True)
+            _text(img,(545,y+10,789,y+53),day,30,sans=True,min_size=17)
+            _text(img,(545,y+54,789,y+86),time,24,sans=True,min_size=15)
             origin=j.get("origin") or "Unknown origin"; dest=j.get("destination") or "Unknown destination"
-            _text(img,(814,y+9,1321,y+53),f"{origin} → {dest}".upper(),36,italic=True,align="left",min_size=15)
-            _text(img,(814,y+56,1200,y+87)," • ".join(x for x in (j.get("game"),j.get("cargo")) if x),27,italic=True,align="left",min_size=14)
+            _text(img,(814,y+9,1321,y+53),f"{origin} → {dest}".upper(),34,sans=True,align="left",min_size=18)
+            _text(img,(814,y+56,1200,y+87)," • ".join(x for x in (j.get("game"),j.get("cargo")) if x),27,sans=True,align="left",min_size=16)
             kind=(j.get("type") or "UNCLASSIFIED").upper()
-            _text(img,(1350,y+5,1529,y+46),kind,29,colour=GOLD if kind=="RACE" else BLUE,italic=True,min_size=14)
-            _text(img,(1330,y+51,1531,y+94),(_num(j.get("miles"),1)+" mi") if _num(j.get("miles"),1)!="UNAVAILABLE" else "UNAVAILABLE",35,italic=True,metal=True,min_size=16,numbers=True)
+            _text(img,(1350,y+5,1529,y+46),kind,29,colour=GOLD if kind=="RACE" else BLUE,sans=True,min_size=16)
+            _text(img,(1330,y+51,1531,y+94),(_num(j.get("miles"),1)+" mi") if _num(j.get("miles"),1)!="UNAVAILABLE" else "UNAVAILABLE",35,sans=True,min_size=17)
         for i in range(len(entries),4):
             y=(283,421,558,697)[i]
             _text(img,(562,y+16,1513,y+94),"NO VERIFIED SOURCE RECEIPTS" if i==0 else "—",34,colour=MUTED,italic=True)
@@ -442,12 +442,12 @@ def render_history(name,source,record,page=0):
         for i,j in enumerate(entries):
             y=(246,368,491,614)[i]
             day,time=_stamp(j.get("deliveredAt"))
-            _text(img,(521,y+31,650,y+89),"REAL",30,colour=BLUE,italic=True)
-            _text(img,(690,y+3,1005,y+29),day+" "+time,22,italic=True,min_size=13,numbers=True)
+            _text(img,(521,y+31,650,y+89),"REAL",30,colour=BLUE,sans=True)
+            _text(img,(690,y+3,1005,y+29),day+" "+time,22,sans=True,min_size=15)
             origin=j.get("origin") or "Unknown origin";dest=j.get("destination") or "Unknown destination"
-            _text(img,(722,y+38,1272,y+75),f"{origin} → {dest}".upper(),36,italic=True,align="left",min_size=15)
-            _text(img,(725,y+76,1268,y+106)," • ".join(x for x in (j.get("game"),j.get("cargo")) if x),25,italic=True,align="left",min_size=13)
-            _text(img,(1304,y+38,1514,y+92),(_num(j.get("miles"),1)+" mi") if _num(j.get("miles"),1)!="UNAVAILABLE" else "UNAVAILABLE",36,italic=True,metal=True,min_size=16,numbers=True)
+            _text(img,(722,y+38,1272,y+75),f"{origin} → {dest}".upper(),34,sans=True,align="left",min_size=18)
+            _text(img,(725,y+76,1268,y+106)," • ".join(x for x in (j.get("game"),j.get("cargo")) if x),25,sans=True,align="left",min_size=15)
+            _text(img,(1304,y+38,1514,y+92),(_num(j.get("miles"),1)+" mi") if _num(j.get("miles"),1)!="UNAVAILABLE" else "UNAVAILABLE",36,sans=True,min_size=18)
         for i in range(len(entries),4):
             y=(246,368,491,614)[i]
             _text(img,(516,y+20,1519,y+95),"NO VERIFIED SOURCE RECEIPTS" if i==0 else "—",32,colour=MUTED,italic=True)

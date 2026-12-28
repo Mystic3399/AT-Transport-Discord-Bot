@@ -1,6 +1,7 @@
 """Four single-road Tacho editions, each with a distinct full rig road scene."""
 from PIL import Image,ImageDraw,ImageOps,ImageFilter
 from functools import lru_cache
+from decimal import ROUND_CEILING
 import legacy_cards as a
 import tachograph, trailer_catalog
 W,H=1584,1113
@@ -22,7 +23,31 @@ def render(name,source,record):
     template=a._background(source,'front')
     cv=Image.new('RGB',(W,H),dark);d=ImageDraw.Draw(cv)
     def t(box,v,size=28,**kw):a._text(cv,box,v,size,**kw)
-    def rect(box,fill=dark,outline=trim,radius=7,width=2):d.rounded_rectangle(box,radius,fill=fill,outline=outline,width=width)
+    def readable(box,value,size=27,colour=a.SILVER,align='center',min_size=18):
+        # Solid, high contrast upright body type instead of decorative italics.
+        t(box,value,size,colour=colour,align=align,sans=True,min_size=min_size)
+    def wrapped(box,value,size=25,colour=a.SILVER,align='center'):
+        # Use two balanced lines for long names/titles rather than tiny type.
+        l,y,r,b=box
+        value=' '.join(str(value).split())
+        if d.textlength(value,font=a._font(size,sans=True))<=r-l-10:
+            readable(box,value,size,colour,align)
+            return
+        words=value.split()
+        if len(words)>1:
+            i=min(range(1,len(words)),key=lambda i:max(d.textlength(' '.join(words[:i]),font=a._font(size,sans=True)),d.textlength(' '.join(words[i:]),font=a._font(size,sans=True))))
+            mid=(y+b)//2
+            readable((l,y,r,mid),' '.join(words[:i]),size,colour,align)
+            readable((l,mid,r,b),' '.join(words[i:]),size,colour,align)
+        else:
+            readable(box,value,size,colour,align)
+    def inset(box,opacity=.86):
+        # Keep the surrounding carved trim, but put lettering on a calmer
+        # opaque colour field; no text ever sits on bright ornament detail.
+        l,y,r,b=box
+        region=cv.crop(box)
+        cv.paste(Image.blend(region,Image.new('RGB',region.size,dark),opacity),(l,y))
+        d.rounded_rectangle(box,5,outline=shadow,width=1)
     def plate(box,part='rail',dimming=0):
         # Distinct hand-engraved artwork, never a landscape. This UI art is
         # separate from the complete truck photograph and is wholly opaque.
@@ -57,7 +82,7 @@ def render(name,source,record):
         scene=f.convert('RGB')
     # Edition scenes are original independent full renders. No re-colouring,
     # detached cutouts or competing backdrops; the scene is the sole road.
-    layouts={'combined':(375,137,1186),'trucksbook':(23,137,1165),'trucky':(272,200,1040),'haulmp':(23,180,1056)}
+    layouts={'combined':(375,137,1186),'trucksbook':(23,137,1165),'trucky':(345,200,926),'haulmp':(23,180,1056)}
     x,y,width=layouts[source];height=round(scene.height*width/scene.width)
     hero=scene.resize((width,height),Image.Resampling.LANCZOS);cv.paste(hero,(x,y))
     # No second landscape or duplicated road; the small margin is same-scene
@@ -80,39 +105,52 @@ def render(name,source,record):
     tr=trailer_catalog.label(key,trailer).upper()
     data=a._source_data(record);report=a._public_haulmp(record)
     def identity(l,r,top=210,compact=False,right=False):
-        # engraved credential column; role/country are separate from the rig.
-        align='center' if right else 'left';f=24 if compact else 29
-        t((l,top,r,top+39),num,34 if compact else 40,colour=accent,metal=True,italic=True,numbers=True,align=align)
-        t((l,top+41,r,top+103),display,48 if compact else 61,metal=True,italic=True,align=align,min_size=16)
-        d.line((l+5,top+108,r-5,top+108),fill=trim,width=1)
-        t((l,top+112,r,top+155),role,f,colour=accent,italic=True,align=align,min_size=13)
+        # A shared type hierarchy and consistent vertical rhythm, with the
+        # identity column placed differently for each collector edition.
+        align='center' if right else 'left'
+        inset((l-5,top-7,r+5,top+286),.76)
+        readable((l,top,r,top+34),num,29,accent,align)
+        wrapped((l,top+37,r,top+93),display,39,a.SILVER,align)
+        d.line((l+5,top+98,r-5,top+98),fill=trim,width=1)
+        wrapped((l,top+103,r,top+155),role,24,accent,align)
         if country:
-            flagx=(l+r)//2-31 if right else l+8
-            a.flag(cv,(flagx,top+161,flagx+62,top+199),record.get('country_code'))
-            if right:
-                t((l,top+202,r,top+238),country.upper(),f,italic=True,min_size=13)
-            else:t((l+75,top+161,r,top+200),country.upper(),f,italic=True,align='left',min_size=12)
-        else:t((l,top+161,r,top+200),'COUNTRY NOT SET',f,italic=True,align=align,min_size=13)
-        off=42 if right else 0
-        t((l,top+217+off,r,top+249+off),truck,f,metal=True,italic=True,align=align,min_size=13)
-        t((l,top+250+off,r,top+288+off),tr,23,colour=accent,italic=True,align=align,min_size=12)
+            # Flag and country share the same row on every edition.
+            a.flag(cv,(l+6,top+165,l+59,top+197),record.get('country_code'))
+            wrapped((l+66,top+157,r,top+205),country.upper(),19,a.SILVER,align)
+        else:
+            readable((l,top+158,r,top+200),'COUNTRY NOT SET',22,a.MUTED,align)
+        wrapped((l,top+205,r,top+246),truck,24,a.SILVER,align)
+        wrapped((l,top+246,r,top+285),tr,22,accent,align)
     def ranks(l,r,top,progress=False):
-        t((l,top,r,top+32),'COMPANY RANKS',25,colour=trim,italic=True,metal=True)
+        inset((l-4,top-4,r+4,top+(233 if progress else 168)),.78)
+        readable((l,top,r,top+29),'COMPANY RANKS',23,trim)
         unit=(r-l)//2
         for i,(rank,race,col) in enumerate(((record.get('real_rank'),False,a.BLUE),(record.get('race_rank'),True,a.GOLD))):
             xx=l+i*unit
-            a._rank_art(cv,(xx+3,top+35,xx+unit-3,top+35+unit),rank,race)
+            a._rank_art(cv,(xx+4,top+30,xx+unit-4,top+141),rank,race)
+            readable((xx,top+142,xx+unit,top+165),'RACE' if race else 'REAL',21,col)
             if progress:
-                t((xx,top+unit+36,xx+unit,top+unit+60),a._remaining(rank),18,colour=col,italic=True,min_size=10)
-                a._bar(cv,(xx+7,top+unit+62,xx+unit-7,top+unit+72),rank,col)
+                yy=top+166+i*32
+                remaining=('UNAVAILABLE' if rank is None else 'MAX RANK' if rank['target'] is None else
+                           f"{int(rank['remaining'].to_integral_value(rounding=ROUND_CEILING)):,} MI LEFT")
+                readable((l,yy,l+62,yy+24),'RACE' if race else 'REAL',18,col,'left')
+                readable((l+63,yy,r,yy+24),remaining,21,col,'right')
+        if progress:
+            # Progress text has its entire own row; two unobstructed bars
+            # are stacked beneath the corresponding amounts.
+            # The shared career reverse retains the full next rank names.
+            for i,(rank,col) in enumerate(((record.get('real_rank'),a.BLUE),(record.get('race_rank'),a.GOLD))):
+                a._bar(cv,(l+66,top+191+i*32,r-5,top+196+i*32),rank,col)
     def metric(box,label,val,colour=a.SILVER,sub=None):
         bevel(box)
         l,yy,r,b=box
-        pad=max(12,round((r-l)*.17))
         tall=b-yy>140
-        t((l+pad,yy+(22 if tall else 11),r-pad,yy+(48 if tall else 36)),label,24,colour=trim,italic=True,metal=True,min_size=13)
-        t((l+pad,yy+52 if tall else yy+31 if sub else yy+38,r-pad,b-(24 if tall else 26 if sub else 14)),val,80,colour=colour,metal=True,italic=True,numbers=True,min_size=20)
-        if sub:t((l+pad,b-27,r-pad,b-10),sub,16,colour=accent,sans=True,min_size=11)
+        pad=14 if tall else max(18,round((r-l)*.13))
+        # Keep ornaments at the edges, make the numerical field easy to read.
+        inset((l+pad,yy+8,r-pad,b-8),.83)
+        readable((l+pad,yy+11,r-pad,yy+(49 if tall else 36)),label,26,trim)
+        t((l+pad,yy+(52 if tall else 36),r-pad,b-(22 if tall else 25 if sub else 10)),val,72,colour=colour,sans=True,min_size=23)
+        if sub:readable((l+pad,b-27,r-pad,b-8),sub,19,accent,min_size=15)
     def account(y0=987):
         status,col=a.connection_badge(record.get('status'),record.get('name'))
         a._account_panel(cv,(52,y0,1532,y0+61),source,record,status,col)
@@ -121,9 +159,9 @@ def render(name,source,record):
     if source=='combined':
         # Collector's framed credential rail with paired rank insignia.
         bevel((37,204,350,866));identity(62,328,307,compact=True)
-        ranks(65,322,599,True)
+        ranks(65,322,595,True)
         footer_surface()
-        metrics=[('REAL MILES',a._num(record.get('real')),a.SILVER,None),('RACE MILES',a._num(record.get('race')),a.GOLD,None),('HAULMP MILES',a._num(report[0]) if report else 'UNAVAILABLE',a.GREEN,("PUBLIC / NOT CREDITED"+(" • STALE" if report[1] else "")) if report else "PUBLIC REPORT UNAVAILABLE")]
+        metrics=[('REAL MILES',a._num(record.get('real')),a.SILVER,None),('RACE MILES',a._num(record.get('race')),a.GOLD,None),('HAULMP MILES',a._num(report[0]) if report else 'UNAVAILABLE',a.GREEN,("SEPARATE TRACKER"+(" • STALE" if report[1] else "")) if report else "TRACKER UNAVAILABLE")]
         for i,(label,val,col,sub) in enumerate(metrics):
             l=37+i*505;metric((l,889,l+499,986),label,val,col,sub)
         rail=_metalwork(source,'rail')
@@ -135,37 +173,42 @@ def render(name,source,record):
             nm=a._account_name(record.get('connection_names',{}).get(key))
             label,col=a.connection_badge(status,nm)
             if i:d.line((xx-3,995,xx-3,1059),fill=shadow,width=2)
-            t((xx,992,xx+244,1014),key.upper(),21,colour=accent,sans=True)
-            t((xx,1014,xx+244,1037),nm or ('LINKED PROFILE' if key=='Drivers Hub' and status=='Connected' else '—' if status in (None,'Not linked','Status unavailable') else 'NAME UNAVAILABLE'),24,sans=True,min_size=13)
-            t((xx,1038,xx+244,1060),label,18,colour=col,sans=True,min_size=11)
+            readable((xx,990,xx+244,1015),key.upper(),23,accent)
+            t((xx,1015,xx+244,1042),nm or ('LINKED PROFILE' if key=='Drivers Hub' and status=='Connected' else '—' if status in (None,'Not linked','Status unavailable') else 'NAME UNAVAILABLE'),26,sans=True,min_size=17)
+            readable((xx,1041,xx+244,1064),label,22,col,min_size=17)
     elif source=='trucksbook':
         # Logistics roadbook: right-hand record / identification, silver
         # spine lines and a stacked rank plate. Photo opens on the left.
         bevel((1199,203,1549,866))
         for xx in (1207,1212,1536,1541):d.line((xx,236,xx,834),fill=shadow,width=1)
-        identity(1226,1522,302,compact=True,right=True);ranks(1242,1510,625)
+        identity(1226,1522,302,compact=True,right=True);ranks(1242,1510,609)
         footer_surface()
         metric((39,889,787,982),'REAL MILES',a._num(data.get('real') if data else None))
         metric((797,889,1545,982),'COMPLETED JOBS',a._num(data.get('jobs') if data else None))
         status,col=a.connection_badge(record.get('status'),record.get('name'))
         a._account_panel(cv,(48,994,799,1054),source,record,status,col)
-        t((810,994,1537,1024),'A&T CREDITED SOURCE RECORDS' if record.get('scope')=='at_credited' else 'ACCEPTED SOURCE RECORDS' if record.get('status')=='Verified' else 'MILEAGE VERIFICATION PENDING' if record.get('status') in ('Linked — verification pending','Pending verification') else 'NO CONNECTED SOURCE RECORDS',25,colour=trim,italic=True)
+        t((810,994,1537,1024),'A&T CREDITED SOURCE RECORDS' if record.get('scope')=='at_credited' else 'ACCEPTED SOURCE RECORDS' if record.get('status')=='Verified' else 'MILEAGE VERIFICATION PENDING' if record.get('status') in ('Linked — verification pending','Pending verification') else 'NO CONNECTED SOURCE RECORDS',25,colour=trim,sans=True)
         t((810,1026,1537,1055),'RACE NOT TRACKED BY THIS SOURCE',19,colour=accent,sans=True)
     elif source=='trucky':
         # Amber motorsport telemetry, rig centred with data rails on both
         # sides; asymmetrical angular dash and horizontal account plinth.
-        bevel((38,203,269,865));identity(59,249,292,compact=True)
-        ranks(60,247,590)
+        bevel((38,203,328,865));identity(58,308,292,compact=True)
+        ranks(61,305,590)
         for i,(label,val,col) in enumerate((('REAL MILES',a._num(data.get('real') if data else None),a.SILVER),('RACE MILES',a._num(data.get('race') if data else None),a.GOLD),('JOBS',a._num(data.get('jobs') if data else None),a.SILVER))):
             yy=218+i*202
-            metric((1321,yy,1548,yy+174),label,val,col)
+            metric((1282,yy,1548,yy+174),label,val,col)
             # amber telemetry trace applies to data rail, never the road.
             for j in range(4):
-                px=1329+j*53;d.line((px,yy+164,px+17,yy+153),fill=shadow,width=2)
+                px=1291+j*53;d.line((px,yy+164,px+17,yy+153),fill=shadow,width=2)
+        # Turn the below-photo letterbox into an intentional engraved
+        # caption band, while preserving the full road scene and all wheels.
+        bevel((351,824,1266,866))
+        inset((390,830,1227,860),.87)
+        readable((401,829,1216,861),'A&T DRIVER TELEMETRY',24,accent)
         footer_surface()
-        t((41,890,1545,934),'EMBER VELOCITY  •  DRIVER TELEMETRY',38,colour=accent,metal=True,italic=True)
+        readable((41,890,1545,934),'TRUCKY MILEAGE TRACKER',33,accent)
         account(936)
-        t((45,1000,1539,1026),'ACCEPTED SOURCE RECORDS' if record.get('status')=='Verified' else 'MILEAGE VERIFICATION PENDING' if record.get('status') in ('Linked — verification pending','Pending verification') else 'NO CONNECTED SOURCE RECORDS',23,colour=trim,italic=True)
+        t((45,1000,1539,1026),'ACCEPTED SOURCE RECORDS' if record.get('status')=='Verified' else 'MILEAGE VERIFICATION PENDING' if record.get('status') in ('Linked — verification pending','Pending verification') else 'NO CONNECTED SOURCE RECORDS',23,colour=trim,sans=True)
         t((45,1030,1539,1058),'SOURCE TOTALS MAY OVERLAP COMBINED',20,colour=accent,sans=True)
     else:
         # HaulMP: green convoy compass (from real edition ornament) and
@@ -175,28 +218,34 @@ def render(name,source,record):
         # Put the public mileage in its own green foil plaque above it,
         # without obscuring or duplicating the compass.
         bevel((1132,609,1510,751))
-        t((1170,624,1472,650),'MILES DRIVEN',27,metal=True,italic=True)
-        t((1170,652,1472,709),a._num(report[0]) if report else 'UNAVAILABLE',75,colour=a.GREEN,metal=True,italic=True,numbers=True,min_size=18)
-        t((1155,712,1487,738),("PUBLIC REPORTED TOTAL"+(" • STALE" if report[1] else "")) if report else 'PUBLIC REPORT UNAVAILABLE',17,sans=True,min_size=10)
+        inset((1150,619,1492,741),.86)
+        readable((1170,624,1472,650),'MILES DRIVEN',27,trim)
+        t((1170,652,1472,709),a._num(report[0]) if report else 'UNAVAILABLE',70,colour=a.GREEN,sans=True,min_size=23)
+        t((1155,712,1487,738),("HAULMP REPORTED TOTAL"+(" • STALE" if report[1] else "")) if report else 'TRACKER UNAVAILABLE',19,sans=True,min_size=16)
         footer_surface()
-        t((46,889,1540,936),'A&T CONVOY  •  HAULMP MULTIPLAYER',38,colour=accent,metal=True,italic=True)
+        readable((46,889,1540,936),'HAULMP TOTAL MILEAGE TRACKER',33,accent)
         account(940)
-        t((46,1003,1540,1033),'PUBLIC MILES • OWNERSHIP PENDING • NO CREDIT' if record.get('status')=='Selected — review pending' else 'PUBLIC MILES NOT CREDITED',25,colour=trim,italic=True)
-        t((46,1035,1540,1060),'NO REAL / RACE MILEAGE CLASSIFICATION',20,colour=accent,sans=True)
+        t((46,1003,1540,1033),'HAULMP REPORTED MILES • A&T TRACKER',25,colour=trim,sans=True)
+        t((46,1035,1540,1060),'SEPARATE HAULMP TOTAL • NOT COMBINED WITH REAL / RACE',20,colour=accent,sans=True)
     # Reuse the original metallic Celtic frame edges and motto; never copy
     # the scenic interior. Preserve every title/brand at full visual width.
     # Only the artwork's corner engravings are borrowed for the footer.
     # The original motto is not cropped/repeated under our new typesetting.
-    d.rectangle((0,H-50,W,H),fill=dark)
-    for l,r in ((0,355),(W-355,W)):
-        cv.paste(template.crop((l,930,r,993)).resize((r-l,50),Image.Resampling.LANCZOS),(l,H-50))
+    d.rectangle((0,H-47,W,H),fill=dark)
+    for l,r in ((0,300),(W-300,W)):
+        cv.paste(template.crop((l,930,r,993)).resize((r-l,47),Image.Resampling.LANCZOS),(l,H-47))
     d=ImageDraw.Draw(cv)
-    d.line((354,H-46,W-355,H-46),fill=trim,width=1)
-    d.line((354,H-5,W-355,H-5),fill=trim,width=1)
-    d.rounded_rectangle((480,H-40,1104,H-12),7,fill=dark,outline=trim,width=1)
-    t((489,H-40,1095,H-13),'DRIVEN BEYOND HORIZONS',24,italic=True,metal=True)
+    d.line((25,H-47,W-25,H-47),fill=trim,width=2)
+    d.line((25,H-5,W-25,H-5),fill=trim,width=1)
     if source=='combined':
-        t((1175,H-44,1549,H-14),'MODS MILEAGE TARGET MET' if record.get('eligible_mileage') else 'MODS: 40K COMBINED REAL OR 60K TRUCKY RACE',17,colour=a.GOLD,sans=True,min_size=11)
+        # Two independent footer columns; target never overlays corner art.
+        inset((290,H-43,830,H-8),.94)
+        inset((842,H-43,1516,H-8),.94)
+        t((300,H-42,820,H-9),'DRIVEN BEYOND HORIZONS',27,italic=True,metal=True)
+        readable((852,H-42,1506,H-9),'MODS MILEAGE TARGET MET' if record.get('eligible_mileage') else 'MODS: 40K COMBINED REAL OR 60K TRUCKY RACE',22,a.GOLD,min_size=18)
+    else:
+        inset((430,H-43,1154,H-8),.94)
+        t((440,H-42,1144,H-9),'DRIVEN BEYOND HORIZONS',28,italic=True,metal=True)
     cv.paste(template.crop((0,183,24,920)).resize((24,H-50-185),Image.Resampling.LANCZOS),(0,185))
     cv.paste(template.crop((W-24,183,W,920)).resize((24,H-50-185),Image.Resampling.LANCZOS),(W-24,185))
     return cv

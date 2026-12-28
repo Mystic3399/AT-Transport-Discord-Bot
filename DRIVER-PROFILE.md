@@ -60,3 +60,8 @@ the provider verification rules and the HaulMP public-only ownership and
 mileage-credit disclaimer still apply, and are visible in detailed views.
 Each edition's metadata rail and stat plaques have matching engraved artwork
 without a competing photographic road.
+
+Card faces share a high-contrast upright data type system, consistently spaced
+identity fields, wrapped names/roles and full-size mileage values. HaulMP is
+labelled as a dedicated separate mileage tracker on the front; ownership and
+credit evidence stay in the detailed view. No credit or progression rules change.
