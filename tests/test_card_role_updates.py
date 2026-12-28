@@ -55,6 +55,7 @@ def test_current_company_hierarchy_and_honorary_role(roles,expected):
 @pytest.mark.parametrize("role,label",[
     ("A&T Owner","A&T OWNER"),("A&T General Manager","A&T GENERAL MANAGER"),
     ("Human Resources Manager (HR)","HUMAN RESOURCES MANAGER (HR)"),
+    ("HR Manager | Human Resources","HUMAN RESOURCES MANAGER (HR)"),
     ("Nights Manager","NIGHTS MANAGER"),("Events Team","EVENTS TEAM"),
     ("Recruitment Team","RECRUITMENT TEAM"),("Media Team","MEDIA TEAM"),
     ("Dispatch Team","DISPATCH TEAM"),("Dispatch & Transport Manager","DISPATCH & TRANSPORT MANAGER"),

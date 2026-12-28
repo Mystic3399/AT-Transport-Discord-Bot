@@ -645,7 +645,7 @@ COMPANY_JOB_TITLES = (
     ("A&T OWNER", ("owner", "owners", "owner chief executive officer", "chief executive officer", "ceo")),
     ("CO-OWNER", ("co owner", "co owner chief operator officer", "chief operator officer", "chief operating officer", "coo")),
     ("A&T GENERAL MANAGER", ("general manager", "general management")),
-    ("HUMAN RESOURCES MANAGER (HR)", ("hr manager", "human resources manager", "human resource manager", "hr management", "human resources manager hr", "human resources manager hr manager")),
+    ("HUMAN RESOURCES MANAGER (HR)", ("hr manager", "human resources manager", "human resource manager", "hr management", "human resources manager hr", "human resources manager hr manager", "hr manager human resources")),
     ("RECRUITMENT MANAGER", ("recruitment manager", "recruitment management")),
     ("DISPATCH & TRANSPORT MANAGER", ("dispatch transport manager", "transport dispatch manager", "dispatch and transport manager", "transport and dispatch manager", "dispatch manager", "transport manager")),
     ("EVENTS MANAGER", ("event manager", "events manager", "event management", "events management")),
