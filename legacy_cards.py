@@ -192,6 +192,20 @@ def _account_panel(img,box,source,record,status,colour):
     _text(img,(x,y,r,mid),_account_line(source,record),25,colour=SILVER,sans=True,min_size=15)
     _text(img,(x,mid,r,b),status,23,colour=colour,sans=True,min_size=13)
 
+def connection_badge(status,name=None):
+    """Uniform presentation only. Evidence status and credit gates stay intact.
+
+    A roster-matched HaulMP handle connects the public report, never establishes
+    private ownership. An unconfirmed request is still labelled pending.
+    """
+    if status in ("Verified","Connected","A&T tracking linked","Linked — verification pending"):
+        return "CONNECTED",GREEN
+    if status=="Selected — review pending":
+        return ("CONNECTED",GREEN) if _account_name(name) else ("PENDING",GOLD)
+    if status=="Pending verification":return "PENDING",GOLD
+    if status=="Not linked":return "NOT CONNECTED",MUTED
+    return "UNAVAILABLE",MUTED
+
 def _rank_art(img,box,rank,race=False):
     if rank is not None:
         badge=tachograph.race_badge(rank["current"]) if race else tachograph.badge(rank["current"],False)
@@ -398,12 +412,13 @@ def render_history(name,source,record,page=0):
         _text(img,(290,765,1298,805),"Secure account ownership is required for verified personal job history." if owner!="VERIFIED" else "No verified private delivery ledger is available yet.",28,italic=True,min_size=16)
         return output(img)
     if source not in ("trucky","trucksbook"):raise ValueError("Unknown source history")
+    status,col=connection_badge(record.get("status"),record.get("name"))
     pages=history_pages(source,record)
     page=max(0,min(int(page),pages-1))
     entries=history_entries(record)[page*HISTORY_PER_PAGE:(page+1)*HISTORY_PER_PAGE]
     if source=="trucky":
         _text(img,(438,199,1155,246),num+" • "+display,43,italic=True,metal=True,min_size=18,numbers=True)
-        _account_panel(img,(48,802,474,859),source,record,status+" CONNECTION" if status=="VERIFIED" else status,col)
+        _account_panel(img,(48,802,474,859),source,record,status,col)
         _text(img,(616,898,1065,935),"DRIVEN BEYOND HORIZONS",30,italic=True,metal=True)
         _text(img,(1100,890,1505,937),f"PRIVATE HISTORY • PAGE {page+1}/{pages}",21,colour=MUTED,sans=True,min_size=15)
         for i,j in enumerate(entries):
@@ -422,7 +437,7 @@ def render_history(name,source,record,page=0):
             _text(img,(562,y+16,1513,y+94),"NO VERIFIED SOURCE RECEIPTS" if i==0 else "—",34,colour=MUTED,italic=True)
     else:
         _text(img,(543,188,1050,228),num+" • "+display,33,italic=True,metal=True,min_size=16,numbers=True)
-        _account_panel(img,(243,877,729,929),source,record,status+" CONNECTION" if status=="VERIFIED" else "A&T CREDITED • LINKED" if record.get("scope")=="at_credited" else status,col)
+        _account_panel(img,(243,877,729,929),source,record,status,col)
         _text(img,(1095,942,1506,966),f"PRIVATE HISTORY • PAGE {page+1}/{pages}",18,colour=MUTED,sans=True,min_size=13)
         for i,j in enumerate(entries):
             y=(246,368,491,614)[i]

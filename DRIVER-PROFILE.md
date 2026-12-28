@@ -38,3 +38,25 @@ The front club insignia now has a dedicated dark plaque, cyan halo and brighter 
 Guided private onboarding now uses A&T-branded embeds and the company logo. A durable per-driver/per-room flow sends the welcome, Steam stage, Steam outcome and tracker stage, then the confirmation stage as prerequisites change. Repeated status refreshes do not resend the same stage. Steam failure notifications are deduplicated by authentication-state hash and outcome; no login URL, nonce or credential is recorded in the flow table. Requests without a recognised state cannot be attributed to a driver and are rejected without sending a Discord message. Existing verification and mileage policy stays in the identity modules. Completion points to !profile, /change country, /change truck, /change trailer and /myregistration.
 
 Management /unlink accepts a selected driver mention/user ID or private registration channel ID, and requires an explicit account selection. Only the guild owner and recognised owner/co-owner/Management roles pass the runtime check; slash defaults additionally require Manage Server (a server administrator may grant the Management role command access in Discord Integrations). Staff see a private, two-minute confirmation, and authorisation is checked again on button use. Steam unlink also removes tracking links to prevent ownership evidence remaining attached to a replaced Steam identity. Current identities/claims are detached, outstanding Steam logins invalidated when applicable, and a full pre-change identity snapshot is saved to driver_account_unlink_audit. Earned mileage, jobs, achievements, ranks and card preferences are never deleted or moved. Legacy TrucksBook routing is retired using a reserved placeholder; the static historical name fallback rejects detached accounts. Historical identity/credit evidence remains intact. Successful explicit re-linking must use the existing registration and ownership flow.
+
+
+### Independent edition artwork
+
+Each compatible selected truck and trailer has four complete road scenes:
+Nordic Legacy (Combined), Northstar Roadbook (TrucksBook), Ember Velocity
+(Trucky), and Convoy Vanguard (HaulMP). The selected rig is preserved while
+the road geometry, viewpoint, environment and lighting change with the
+edition. The original scene includes the tractor, trailer/cargo, wheel
+contact and reflections. The card renderer never places a detached vehicle
+over a different road. The edition matrix is validated before release;
+if an asset is unexpectedly absent, the renderer uses the already-approved
+complete scene of that exact rig rather than a different truck or trailer.
+Individual provider and Combined data and badge rules are unchanged.
+
+The front connection labels are deliberately uniform: CONNECTED for an existing
+link, NOT CONNECTED for no link, PENDING for an unconfirmed request, and
+UNAVAILABLE for an unreliable connection-status read. This is display-only;
+the provider verification rules and the HaulMP public-only ownership and
+mileage-credit disclaimer still apply, and are visible in detailed views.
+Each edition's metadata rail and stat plaques have matching engraved artwork
+without a competing photographic road.

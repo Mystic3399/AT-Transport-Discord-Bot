@@ -335,12 +335,15 @@ def master_record(profile,connection_status,role):
         race_target=TRUCKY_RACE_MILES_REQUIRED,real_jobs=profile.get('jobs_completed'),total_jobs=profile.get('total_jobs'))
 
 def render_combined(name,record):
-    from legacy_cards import render_master
-    return render_master(name,record)
+    from edition_showcase import render
+    from legacy_cards import output
+    return output(render(name,'combined',record))
 
 def render(name,source,record,back=False,page=0):
-    from legacy_cards import render_source,render_history
-    return render_history(name,source,record,page) if back else render_source(name,source,record)
+    from legacy_cards import output,render_history
+    if back:return render_history(name,source,record,page)
+    from edition_showcase import render as showcase
+    return output(showcase(name,source,record))
 
 def render_career(name,profile,prefs,driver_number):
     from legacy_cards import render_career as career

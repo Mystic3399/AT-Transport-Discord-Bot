@@ -70,3 +70,17 @@ def caption(truck,trailer,name):
 
 def matrix(trucks):
     return {truck:available(truck) for truck in trucks}
+
+
+EDITIONS = frozenset(('combined','trucksbook','trucky','haulmp'))
+
+def edition_scene_path(truck,trailer,edition):
+    """Resolve exact compatible rig AND edition, never another rig."""
+    if not isinstance(edition,str) or edition not in EDITIONS:
+        raise ValueError('Unknown card edition')
+    base=scene_path(truck,trailer)
+    path=ART/'edition-scenes'/edition/base.name
+    # Missing assets fail closed to the already-approved exact rig image,
+    # never a mismatched rig or misleading alternative. Release checks
+    # separately require the full distinct matrix before publishing.
+    return path if path.is_file() else base

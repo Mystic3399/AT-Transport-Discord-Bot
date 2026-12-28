@@ -20,10 +20,10 @@ def test_actual_entrypoints_render_all_cards_and_history():
     for source in ('trucksbook','trucky','haulmp'):
         for back in (False,True):
             with Image.open(pc.render('[999] Demo',source,r,back)) as img:
-                assert img.size==(1584,993)
+                assert img.size==((1584,993) if back else (1584,1113))
     master=pc.master_record({'real_miles':39999,'trucky_race_miles':'59999.99'},dict(Steam='Verified',Discord='Connected',TrucksBook='Verified',Trucky='Pending verification',HaulMP='Selected — review pending',**{'Drivers Hub':'Connected'}),'DEMO')
     with Image.open(pc.render_combined('Demo',{**master,**{'truck_key':'volvo-fh6'}})) as img:
-        assert img.size==(1584,993)
+        assert img.size==(1584,1113)
     with Image.open(pc.render_career('Demo',{'real_miles':39999,'trucky_race_miles':'59999.99'}, {},17)) as img:
         assert img.size==(1584,993)
 
@@ -37,7 +37,7 @@ def test_pending_no_source_miles_or_route_leak_and_only_authoritative_number():
         assert 'DRIVER 999' not in strings
         assert '12,345' not in strings and '6,789' not in strings and '42' not in strings
         assert not any('CALAIS' in x.upper() for x in strings)
-        assert 'LINKED / PENDING' in strings
+        assert 'CONNECTED' in strings and 'MILEAGE VERIFICATION PENDING' in strings
     with patch.object(art,'_text',wraps=art._text) as line:
         pc.render('[999] Demo','trucky',r,True)
         strings=[str(c.args[2]) for c in line.call_args_list]
@@ -52,13 +52,13 @@ def test_master_and_haulmp_display_public_miles_separately_without_credit():
     with patch.object(art,'_text',wraps=art._text) as line:
         pc.render_combined('Demo',master)
         strings=[str(c.args[2]) for c in line.call_args_list]
-        assert {'39,999','59,999','500,000','PUBLIC / NOT CREDITED • STALE','MEMBER CONFIRMED'}<=set(strings)
+        assert {'39,999','59,999','500,000','PUBLIC / NOT CREDITED • STALE','PENDING'}<=set(strings)
         assert 'MODS: 40K COMBINED REAL OR 60K TRUCKY RACE' in strings
         assert master['real']==39999 and master['race']==Decimal('59999.99') and not master['eligible_mileage']
         line.reset_mock()
         pc.render('Demo','haulmp',{**r,'real_rank':None,'race_rank':None})
         strings=[str(c.args[2]) for c in line.call_args_list]
-        assert '500,000' in strings and 'PUBLIC REPORTED TOTAL • STALE' in strings and 'MEMBERSHIP FOUND • OWNERSHIP PENDING • NO CREDIT' in strings
+        assert '500,000' in strings and 'PUBLIC REPORTED TOTAL • STALE' in strings and 'PUBLIC MILES • OWNERSHIP PENDING • NO CREDIT' in strings
         assert 'REAL MILES' not in strings and 'RACE MILES' not in strings
 
 
@@ -86,7 +86,7 @@ def test_legacy_uses_actual_selected_truck_and_country():
     with patch.object(art.Image,'open',wraps=art.Image.open) as opened:
         pc.render('Demo','trucky',{**r,'truck_key':'daf-xg-plus','country_code':'AU'})
         paths=[str(c.args[0]) for c in opened.call_args_list]
-        assert any(path.endswith('legacy/scenes/daf-xg-plus.webp') for path in paths)
+        assert any(path.endswith('legacy/edition-scenes/trucky/daf-xg-plus.webp') or path.endswith('legacy/scenes/daf-xg-plus.webp') for path in paths)
     with patch.object(art,'_text',wraps=art._text) as text:
         pc.render('Demo','haulmp',{**r,'truck_key':'kenworth-w900-highway-killer','country_code':'US','real_rank':None,'race_rank':None})
         strings=[str(c.args[2]) for c in text.call_args_list]
@@ -196,7 +196,7 @@ def test_names_render_all_editions_without_changing_account_status():
         pc.render_combined('Demo',master)
         strings={str(c.args[2]) for c in text.call_args_list}
         assert set(names.values())<=strings
-        assert {'TRACKING LINKED','VERIFIED','MEMBER CONFIRMED'}<=strings
+        assert 'CONNECTED' in strings and not ({'TRACKING LINKED','VERIFIED','MEMBER CONFIRMED'} & strings)
         for source,account in accounts.items():
             for back in (False,True):
                 text.reset_mock()
