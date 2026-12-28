@@ -250,13 +250,14 @@ async def test_actual_source_card_fetches_public_report_after_db_transaction_clo
         fetchval=AsyncMock(return_value='GB')
         fetchrow=AsyncMock(return_value={'country_code':'GB','truck_key':'volvo-fh6'})
     member=NS(id=42,display_name='Example',guild=NS(id=1))
+    member.guild.fetch_member=AsyncMock(return_value=member)
     statuses={'haulmp':{'status':'Selected — review pending'}}
     claim=('12345678-1234-5678-1234-567812345678','example')
     async def attach(record,observed,**kwargs):
         assert not active and observed==claim and kwargs['user']==42
         record['haulmp_public_report']={'miles':Decimal('123'), 'status':'fresh','checked_at':None}
     cmd=actual('load_provider_card',dict(db_pool=DB(),fetch_driver_profile_stats=AsyncMock(return_value=None),
-        provider_cards=pc,tachograph=NS(company_role=lambda *_:'DEMO'),GUILD_ID=1,asyncio=asyncio))
+        provider_cards=pc,tachograph=NS(company_role=lambda *_:'DEMO',company_titles=lambda *_:()),GUILD_ID=1,asyncio=asyncio))
     with patch.object(pc,'accounts',AsyncMock(return_value=statuses)),patch.object(pc,'source_record',AsyncMock(return_value={'status':'Selected — review pending','mileage':None})),patch.object(pc,'haulmp_public_claim',AsyncMock(return_value=claim)),patch.object(pc,'attach_haulmp_public_report',attach),patch.object(pc,'render',lambda *args:BytesIO(b'png')):
         source,image,record=await cmd(member,'haulmp')
     assert source=='haulmp' and record['haulmp_public_report']['miles']==Decimal(123)

@@ -201,3 +201,44 @@ def test_active_public_report_summary_does_not_qualify_haulmp_only():
         assert 'Verified mileage credit: Pending secure account link' in description
         v['verified_sources']=()
         assert seq.stage(v)==5 and not seq.can_confirm(v)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("staff,number,session_ok,verified,allowed",[
+    ("A&T Owner",1,True,True,True),("A&T General Manager",5,True,True,True),
+    ("Recruitment Manager",7,True,True,True),("Recruitment Team",17,True,True,True),
+    ("A&T Driver",17,True,True,False),("Recruitment Team",None,True,True,False),
+    ("Recruitment Team",17,False,True,False),("Recruitment Team",17,True,False,True),
+])
+async def test_staff_skipnumber_exact_private_command_keeps_number_and_proofs(staff,number,session_ok,verified,allowed,monkeypatch):
+    import ast
+    from pathlib import Path
+    from types import SimpleNamespace as N
+    import discord, tachograph, driver_number_integration as numbers
+    import unified_registration_workflow_v2 as reg
+    import accepted_application_onboarding as accepted
+    monkeypatch.setattr(reg,"enabled",lambda:True)
+    monkeypatch.setattr(seq,"enabled",lambda:True)
+    monkeypatch.setattr(numbers,"assigned_number",lambda uid:number)
+    monkeypatch.setattr(accepted,"accepted_member_or_bridge",AsyncMock(return_value=True))
+    state=view(tb="Verified" if verified else "Linked",skipped=("trucky","haulmp"),
+               verified_sources=("trucksbook",) if verified else (),number=number)
+    state.update(session={"status":"pending","verification_channel_id":10 if session_ok else 11})
+    monkeypatch.setattr(reg,"state",AsyncMock(return_value=state))
+    node=next(n for n in ast.parse(Path("bot.py").read_text()).body if getattr(n,"name",None)=="skip_existing_driver_number")
+    node.decorator_list=[]
+    guild=N(id=1,owner_id=99)
+    member=N(id=42,bot=False,roles=[N(name=staff)],guild=guild)
+    guild.fetch_member=AsyncMock(return_value=member)
+    ctx=N(guild=guild,channel=N(id=10),author=member,reply=AsyncMock())
+    refresh=AsyncMock()
+    ns=dict(GUILD_ID=1,db_pool=object(),onboarding_sequence=seq,tachograph=tachograph,discord=discord,
+       get_verification_by_channel=AsyncMock(return_value={"discord_user_id":42}),
+       refresh_unified_registration=refresh)
+    exec(compile(ast.Module(body=[node],type_ignores=[]),"bot.py","exec"),ns)
+    await ns["skip_existing_driver_number"](ctx)
+    assert ("Number step skipped" in ctx.reply.await_args.args[0])==allowed
+    assert refresh.await_count==int(allowed)
+    if allowed:
+        assert f"{number:03d} confirmed and retained" in ctx.reply.await_args.args[0]
+        assert seq.can_confirm(state)==verified
+        if not verified:assert "remaining account-linking and verification" in ctx.reply.await_args.args[0]

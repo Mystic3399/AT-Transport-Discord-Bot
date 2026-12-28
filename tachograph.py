@@ -224,7 +224,9 @@ def driver_identity(display_name):
                     "events manager", "recruitment manager", "lead it server support",
                     "dispatch & transport manager", "dispatch and transport manager",
                     "dispatch manager", "transport manager", "general manager",
-                    "media manager", "night shift operations manager"}
+                    "media manager", "night shift operations manager", "nights manager",
+                    "a&t owner", "a&t general manager", "human resources manager (hr)", "hr manager",
+                    "recruitment team", "event team", "events team", "dispatch team", "media team"}
     titles = [part.strip().casefold() for part in title.split("/")]
     if separator and remainder.strip() and all(part in known_titles for part in titles):
         name = remainder.strip()
@@ -636,46 +638,75 @@ def resolve_country(value):
     return ""
 
 
-def company_role(member, guild_id=None):
-    """Select an actual company job title instead of a decorative divider."""
-    import re
+# Display-only roster of the actual A&T staff jobs. No role grants or
+# permission decisions use this table. Keep exact role names and historic
+# spelling variants, not arbitrary substring matches such as "VTC Owner".
+COMPANY_JOB_TITLES = (
+    ("A&T OWNER", ("owner", "owners", "owner chief executive officer", "chief executive officer", "ceo")),
+    ("CO-OWNER", ("co owner", "co owner chief operator officer", "chief operator officer", "chief operating officer", "coo")),
+    ("A&T GENERAL MANAGER", ("general manager", "general management")),
+    ("HUMAN RESOURCES MANAGER (HR)", ("hr manager", "human resources manager", "human resource manager", "hr management", "human resources manager hr", "human resources manager hr manager")),
+    ("RECRUITMENT MANAGER", ("recruitment manager", "recruitment management")),
+    ("DISPATCH & TRANSPORT MANAGER", ("dispatch transport manager", "transport dispatch manager", "dispatch and transport manager", "transport and dispatch manager", "dispatch manager", "transport manager")),
+    ("EVENTS MANAGER", ("event manager", "events manager", "event management", "events management")),
+    ("NIGHTS MANAGER", ("nights manager", "night manager", "night shift operations manager", "night shift operations", "night shift ops", "night shift manager", "night operations manager", "night shift ops manager")),
+    ("MEDIA MANAGER", ("media manager", "media management")),
+    ("OPERATIONS MANAGER", ("operations manager", "operations management")),
+    ("SERVER MANAGER", ("discord manager", "server manager")),
+    ("RECRUITMENT TEAM", ("recruitment team", "recruiter")),
+    ("EVENTS TEAM", ("event team", "events team", "event team convoy control", "events team convoy control", "convoy control")),
+    ("DISPATCH TEAM", ("dispatch team", "transport team", "dispatch transport team", "dispatch and transport team")),
+    ("MEDIA TEAM", ("media team", "media content team")),
+    ("LEAD IT SERVER SUPPORT", ("lead it server support",)),
+    ("LEAD IT SUPPORT", ("lead it support", "it support lead", "head of it")),
+    ("IT SUPPORT", ("it support",)),
+    ("DISPATCHER", ("dispatcher", "driver dispatcher")),
+    ("CO-FOUNDER", ("co founder",)),
+)
+STAFF_NUMBER_REUSE_TITLES = frozenset({"A&T OWNER","A&T GENERAL MANAGER","RECRUITMENT MANAGER","RECRUITMENT TEAM"})
+MAIN_COMPANY_TITLE_LABELS = (
+    "A&T OWNER", "A&T GENERAL MANAGER", "HUMAN RESOURCES MANAGER (HR)",
+    "RECRUITMENT MANAGER", "DISPATCH & TRANSPORT MANAGER", "EVENTS MANAGER",
+    "NIGHTS MANAGER", "RECRUITMENT TEAM", "EVENTS TEAM", "DISPATCH TEAM", "MEDIA TEAM",
+)
+
+def _company_job_name(value):
     import unicodedata
-    if getattr(getattr(member,"guild",None),"owner_id",None) == member.id:
-        return "OWNER / DRIVER"
-    priorities = (
-        (("co owner", "chief operator", "chief operating", "coo"), "CO-OWNER / DRIVER"),
-        (("owner", "owners", "chief executive", "ceo"), "OWNER / DRIVER"),
-        (("general manager", "general management"), "GENERAL MANAGER / DRIVER"),
-        (("hr manager", "human resources manager", "human resource manager", "hr management"), "HR MANAGER / DRIVER"),
-        (("recruitment manager", "recruitment management"), "RECRUITMENT MANAGER / DRIVER"),
-        (("dispatch transport manager", "transport dispatch manager", "dispatch and transport manager", "transport and dispatch manager", "dispatch manager", "transport manager"), "DISPATCH & TRANSPORT MANAGER / DRIVER"),
-        (("media manager", "media management"), "MEDIA MANAGER / DRIVER"),
-        (("event manager", "events manager", "event management", "events management"), "EVENTS MANAGER / DRIVER"),
-        (("night shift operations manager", "night shift operations", "night shift ops", "night shift manager"), "NIGHT SHIFT MANAGER / DRIVER"),
-        (("operations manager", "operations management"), "OPERATIONS MANAGER / DRIVER"),
-        (("discord manager", "server manager"), "SERVER MANAGER / DRIVER"),
-        (("lead it server support",), "LEAD IT SERVER SUPPORT / DRIVER"),
-        (("lead it support", "it support lead", "head of it"), "LEAD IT SUPPORT / DRIVER"),
-        (("it support",), "IT SUPPORT / DRIVER"),
-        (("management", "manager"), "MANAGEMENT / DRIVER"),
-        (("event team", "events team", "convoy control"), "EVENT TEAM / DRIVER"),
-        (("recruitment team", "recruiter"), "RECRUITMENT TEAM / DRIVER"),
-        (("dispatch team", "transport team"), "DISPATCH TEAM / DRIVER"),
-        (("dispatcher",), "DISPATCHER / DRIVER"),
-        (("media team",), "MEDIA TEAM / DRIVER"),
-        (("moderator", "moderators", "admin", "administrator"), "STAFF / DRIVER"),
-        (("co founder",), "CO-FOUNDER / DRIVER"),
-    )
-    names=[]
-    for role in member.roles:
-        name=unicodedata.normalize("NFKC",role.name).casefold()
-        # Discord role names often use small-cap letters that NFKC does not fold.
-        name=name.translate(str.maketrans("ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡхʏᴢ", "abcdefghijklmnopqrstuvwxyz"))
-        name=" ".join(re.sub(r"[^a-z0-9]+"," ",name).split())
-        if any(word in name for word in ("leadership staff","ranks badges","partners community","interests access","bots integrations")):
-            continue
-        names.append(" "+name+" ")
-    for aliases,label in priorities:
-        if any(" "+alias+" " in name for alias in aliases for name in names):
-            return label
-    return "DRIVER"
+    name=unicodedata.normalize("NFKC",str(value)).casefold()
+    name=name.translate(str.maketrans("ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡхʏᴢ", "abcdefghijklmnopqrstuvwxyz"))
+    name=" ".join(re.sub(r"[^a-z0-9]+"," ",name).split())
+    for prefix in ("a t transport limited ", "a t transport ltd ", "a t transport ", "a t "):
+        if name.startswith(prefix):
+            name=name[len(prefix):]
+            break
+    if name.endswith(" driver") and name != "driver":
+        name=name[:-7].rstrip()
+    return name
+
+def company_role_inventory(roles):
+    """Recognise canonical titles in the guild role inventory, without member data."""
+    names={_company_job_name(getattr(role,"name","")) for role in roles}
+    return tuple(label for label,aliases in COMPANY_JOB_TITLES if names.intersection(aliases))
+
+def company_titles(member, guild_id=None):
+    """All assigned key titles, hierarchy first; dividers/ranks never count."""
+    guild=getattr(member,"guild",None)
+    if guild_id is not None and getattr(guild,"id",guild_id)!=guild_id:
+        return ()
+    titles=list(company_role_inventory(getattr(member,"roles",())))
+    if getattr(guild,"owner_id",None)==member.id:
+        titles=[t for t in titles if t!="A&T OWNER"]
+        titles.insert(0,"A&T OWNER")
+    if titles:
+        # Co-founder remains honorary rather than overriding any job.
+        # An actual owner is always first, then managers before teams.
+        return tuple(titles)
+    names={_company_job_name(getattr(r,"name","")) for r in getattr(member,"roles",())}
+    if names.intersection({"management","manager"}):return ("MANAGEMENT",)
+    if names.intersection({"moderator","moderators","admin","administrator"}):return ("STAFF",)
+    return ()
+
+def company_role(member, guild_id=None):
+    """Primary job title. Full title list is retained separately on cards."""
+    titles=company_titles(member,guild_id)
+    return titles[0] if titles else "DRIVER"

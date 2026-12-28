@@ -13,10 +13,10 @@ def test_decorative_roles_do_not_replace_company_job_title():
     def member(*names, owner=False):
         return SimpleNamespace(id=42,guild=SimpleNamespace(owner_id=42 if owner else 1),
             roles=[SimpleNamespace(name=n) for n in names])
-    assert tachograph.company_role(member('━━ 👑 LEADERSHIP & STAFF ━━','Owner | Chief Executive Officer'))=='OWNER / DRIVER'
-    assert tachograph.company_role(member('━━ 👑 LEADERSHIP & STAFF ━━','Co-Owner | Chief Operator Officer'))=='CO-OWNER / DRIVER'
+    assert tachograph.company_role(member('━━ 👑 LEADERSHIP & STAFF ━━','Owner | Chief Executive Officer'))=='A&T OWNER'
+    assert tachograph.company_role(member('━━ 👑 LEADERSHIP & STAFF ━━','Co-Owner | Chief Operator Officer'))=='CO-OWNER'
     assert tachograph.company_role(member('━━ 👑 LEADERSHIP & STAFF ━━','A&T Centurion'))=='DRIVER'
-    assert tachograph.company_role(member('Recruitment Manager'))=='RECRUITMENT MANAGER / DRIVER'
+    assert tachograph.company_role(member('Recruitment Manager'))=='RECRUITMENT MANAGER'
 
 
 @pytest.mark.asyncio

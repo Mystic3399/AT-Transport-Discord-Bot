@@ -113,12 +113,19 @@ def render(name,source,record):
         wrapped((l,top+37,r,top+93),display,39,a.SILVER,align)
         d.line((l+5,top+98,r-5,top+98),fill=trim,width=1)
         wrapped((l,top+103,r,top+155),role,24,accent,align)
+        # Show the second assigned title if there is one; the full list is
+        # always present in Career Details, independent of the card width.
+        extra=tuple(t for t in record.get('staff_titles',()) if t!=role)
+        if extra:
+            label=extra[0] if len(extra)==1 else f"+{len(extra)} STAFF TITLES • CAREER DETAILS"
+            readable((l,top+154,r,top+177),label,19,trim,align,min_size=16)
         if country:
             # Flag and country share the same row on every edition.
-            a.flag(cv,(l+6,top+165,l+59,top+197),record.get('country_code'))
-            wrapped((l+66,top+157,r,top+205),country.upper(),19,a.SILVER,align)
+            off=14 if extra else 0
+            a.flag(cv,(l+6,top+165+off,l+59,top+197 if extra else top+197),record.get('country_code'))
+            wrapped((l+66,top+157+off,r,top+205),country.upper(),19,a.SILVER,align)
         else:
-            readable((l,top+158,r,top+200),'COUNTRY NOT SET',22,a.MUTED,align)
+            readable((l,top+(178 if extra else 158),r,top+204),'COUNTRY NOT SET',22,a.MUTED,align)
         wrapped((l,top+205,r,top+246),truck,24,a.SILVER,align)
         wrapped((l,top+246,r,top+285),tr,22,accent,align)
     def ranks(l,r,top,progress=False):

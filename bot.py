@@ -679,6 +679,12 @@ async def refresh_unified_registration(discord_user_id):
         if view.get("haulmp_requested"):
             embed.add_field(name="HaulMP — verified" if view.get("haulmp_verified") else "HaulMP — A&T member confirmed",
                 value="Identity reviewed; tracking scope separately checked." if view.get("haulmp_verified") else "\n".join(provider_cards.haulmp_reporting_summary()),inline=False)
+        if onboarding_sequence.assigned_number(view.get("assigned_driver_number")):
+            number_copy=f"{view['assigned_driver_number']:03d} • retained; no $getnumber needed."
+            current_member=channel.guild.get_member(discord_user_id)
+            if current_member and tachograph.STAFF_NUMBER_REUSE_TITLES.intersection(tachograph.company_titles(current_member,GUILD_ID)):
+                number_copy+="\nStaff: type `!skipnumber` to confirm and skip the number step."
+            embed.add_field(name="Driver number — already assigned",value=number_copy,inline=False)
         embed.set_footer(text="Linked records your chosen provider account. Verified requires ownership evidence. Mileage is processed separately.")
         message_id = session.get("verification_message_id")
         message = None
@@ -3940,6 +3946,17 @@ async def on_ready():
             f"{guild.name}"
         )
 
+        role_inventory=tachograph.company_role_inventory(guild.roles)
+        recognised=[t for t in tachograph.MAIN_COMPANY_TITLE_LABELS if t in role_inventory]
+        missing=[t for t in tachograph.MAIN_COMPANY_TITLE_LABELS if t not in role_inventory]
+        print("A&T STAFF TITLE INVENTORY: recognised="+", ".join(recognised)+"; unmatched="+(", ".join(missing) or "none"),flush=True)
+        if missing:
+            # Only role-name metadata, no membership list or IDs. Helps catch
+            # unusual Discord role spellings without guessing a staff title.
+            candidate_names=sorted({tachograph._company_job_name(r.name) for r in guild.roles
+                if not tachograph.company_role_inventory([r]) and any(w in tachograph._company_job_name(r.name).split()
+                    for w in ("manager","management","recruitment","recruiter","event","events","dispatch","transport","media","owner","night","nights","hr"))})
+            print("A&T STAFF UNMATCHED ROLE CANDIDATES: "+", ".join(candidate_names),flush=True)
         print(
             "Checking A&T progression roles..."
         )
@@ -4104,7 +4121,7 @@ async def on_member_update(before, after):
         return
 
     if before_role_ids != after_role_ids and after.guild.id == GUILD_ID and db_pool is not None:
-        if tachograph.company_role(before, GUILD_ID) != tachograph.company_role(after, GUILD_ID):
+        if tachograph.company_titles(before, GUILD_ID) != tachograph.company_titles(after, GUILD_ID):
             await refresh_member_role_cards(after)
 
     try:
@@ -8148,27 +8165,48 @@ async def before_card_truck_assignment():
 
 
 async def refresh_member_role_cards(member):
-    """Refresh recently posted profile cards when a company job title changes."""
+    """Refresh cached public profile cards in their current edition on job changes."""
+    if db_pool is None or member.guild.id != GUILD_ID:
+        return
+    # Reuse images per face/edition across recently posted messages. Do not
+    # alter ephemeral/private receipt pages or post new announcements.
+    images = {}
     for message in list(bot.cached_messages):
         if message.author.id != bot.user.id or getattr(message.guild, "id", None) != GUILD_ID:
             continue
         destination = None
+        source = None
         for row in message.components:
             for component in row.children:
                 custom_id = getattr(component, "custom_id", "") or ""
                 if custom_id in {f"at:tacho:{member.id}:front", f"at:tacho:{member.id}:back"}:
                     destination = custom_id.rsplit(":", 1)[1]
-        if destination is None:
+                if custom_id.startswith(f"at:sourcehistory:{member.id}:"):
+                    candidate = custom_id.rsplit(":", 1)[1]
+                    if candidate in ("trucksbook","trucky","haulmp"):
+                        source = candidate
+        if destination is None and source is None:
             continue
         try:
-            async with db_pool.acquire() as connection:
-                profile = await fetch_driver_profile_stats(connection, member.id)
-            if profile is None:
-                continue
-            side = "back" if destination == "front" else "front"
-            image = await make_tachograph(member, profile, side)
-            await message.edit(attachments=[discord.File(image, filename="at-driver-profile.png")],
-                               view=tachograph_view(member.id, destination))
+            if source is not None:
+                if not provider_cards.enabled():
+                    continue
+                key = ("source",source)
+                if key not in images:
+                    actual,image,_ = await load_provider_card(member,source)
+                    images[key] = image.getvalue() if image is not None and actual==source else None
+                view = source_card_view(member.id,source)
+            else:
+                side = "back" if destination == "front" else "front"
+                key = ("combined",side)
+                if key not in images:
+                    async with db_pool.acquire() as connection:
+                        profile = await fetch_driver_profile_stats(connection, member.id)
+                    images[key] = (await make_tachograph(member,profile,side)).getvalue() if profile is not None else None
+                view = tachograph_view(member.id,destination)
+            if images[key] is not None:
+                await message.edit(attachments=[discord.File(BytesIO(images[key]), filename="at-driver-profile.png")],
+                                   view=view)
         except (discord.HTTPException, discord.Forbidden) as error:
             print(f"CARD ROLE REFRESH SKIPPED: {type(error).__name__}", flush=True)
         except Exception as error:
@@ -8180,6 +8218,8 @@ async def on_guild_role_update(before, after):
     if before.name == after.name or after.guild.id != GUILD_ID or db_pool is None:
         return
     if os.getenv("AT_V2_ISOLATED_STAGING") == "YES":
+        return
+    if tachograph.company_role_inventory([before]) == tachograph.company_role_inventory([after]):
         return
     for member in after.members:
         await refresh_member_role_cards(member)
@@ -8262,7 +8302,7 @@ async def assemble_hub_career(connection, member, profile, prefs):
     if hub: accounts.append(dict(provider='Drivers Hub',name=hub['name'],status='Linked'))
     return dict(**{k:v for k,v in summary.items() if k!='monthlyHistory'},
         discordUserId=str(member.id),displayName=member.display_name,driverNumber=number,name=name,
-        role=tachograph.company_role(member,GUILD_ID),division=prefs.get('division') if prefs.get('division') in divisions else divisions[0],
+        role=tachograph.company_role(member,GUILD_ID),staffTitles=list(tachograph.company_titles(member,GUILD_ID)),division=prefs.get('division') if prefs.get('division') in divisions else divisions[0],
         availableDivisions=divisions,truckKey=prefs['truck_key'],truckLabel=tachograph.available_trucks().get(prefs['truck_key'],'Fleet truck'),
         availableTrucks=tachograph.available_trucks(),
         trailerKey=trailer_catalog.chosen(prefs['truck_key'],prefs.get('trailer_key')),
@@ -8373,6 +8413,7 @@ class CareerButton(discord.ui.DynamicItem[discord.ui.Button],template=r'at:caree
         if not member:
             await interaction.followup.send('This driver is no longer in the server.',ephemeral=True);return
         try:
+            member=await member.guild.fetch_member(member.id)
             data=await build_hub_career(member)
             if not data:
                 await interaction.followup.send('Driver profile unavailable.',ephemeral=True);return
@@ -8423,6 +8464,7 @@ async def make_tachograph(member, profile, side):
     if side=='front' and provider_cards.enabled():
         connections['Drivers Hub']=website_company_bridge.hub_connection_status(member.id)
         master=provider_cards.master_record(profile,connections,role)
+        master['staff_titles']=tachograph.company_titles(member,GUILD_ID)
         master['connection_names']=provider_cards.connection_names(profile,source_accounts,member.name,connections)
         master['country_code']=prefs.get('country_code')
         master['truck_key']=prefs.get('truck_key')
@@ -8498,6 +8540,8 @@ class TachographFlip(
 
 
 async def load_provider_card(member,source=None):
+    # Fetch live roles on every provider view, not a cached interaction identity.
+    member = await member.guild.fetch_member(member.id)
     haulmp_public_claim=None
     async with db_pool.acquire() as conn:
         async with conn.transaction(readonly=True):
@@ -8524,6 +8568,7 @@ async def load_provider_card(member,source=None):
                         record['real_rank']=master['real_rank']
                         record['race_rank']=master['race_rank']
                 record['role']=tachograph.company_role(member,GUILD_ID)
+                record['staff_titles']=tachograph.company_titles(member,GUILD_ID)
                 from driver_number_integration import assigned_number
                 record['driver_number']=assigned_number(member.id)
     if source=='combined':return source,await make_tachograph(member,profile,'front'),None
@@ -9856,6 +9901,52 @@ async def choose_providers_command(ctx,*,platforms:str=None):
         view=onboarding_controls.selection_view(ctx.author.id,ctx.channel.id,defaults),mention_author=False)
 
 
+@bot.command(name="skipnumber")
+async def skip_existing_driver_number(ctx):
+    """Staff-only acknowledgement of a previously allocated driver number."""
+    import unified_registration_workflow_v2 as registration
+    import accepted_application_onboarding
+    from driver_number_integration import assigned_number
+    if (not registration.enabled() or not onboarding_sequence.enabled()
+            or ctx.guild is None or ctx.guild.id != GUILD_ID
+            or ctx.author.bot or db_pool is None):
+        return
+    verification = await get_verification_by_channel(ctx.channel.id)
+    if not verification or int(verification["discord_user_id"]) != ctx.author.id:
+        await ctx.reply("Use !skipnumber only in your own private VERIFY channel.", mention_author=False)
+        return
+    try:
+        member = await ctx.guild.fetch_member(ctx.author.id)
+    except (discord.HTTPException, discord.NotFound):
+        await ctx.reply("Could not check your current staff roles. Please try again.", mention_author=False)
+        return
+    if not tachograph.STAFF_NUMBER_REUSE_TITLES.intersection(tachograph.company_titles(member,GUILD_ID)):
+        await ctx.reply("!skipnumber is for the A&T Owner, General Manager, Recruitment Manager and Recruitment Team.", mention_author=False)
+        return
+    if not await accepted_application_onboarding.accepted_member_or_bridge(member):
+        await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False)
+        return
+    number = assigned_number(member.id)
+    if not onboarding_sequence.assigned_number(number):
+        await ctx.reply("No driver number is assigned to your account. Use $getnumber when eligible; no number has been allocated or changed.",mention_author=False)
+        return
+    view = await registration.state(db_pool,member.id)
+    session = view.get("session")
+    if (not session or session["verification_channel_id"] != ctx.channel.id
+            or session["status"] == "cancelled" or view.get("assigned_driver_number") != number):
+        await ctx.reply("Your registration room or driver number could not be confirmed. No changes made.",mention_author=False)
+        return
+    # The normal workflow already advances to Step 6 if a valid number
+    # exists. Explicitly acknowledge the skipped step and re-render the
+    # current instruction; never allocate, award, or certify an account.
+    if onboarding_sequence.can_confirm(view):
+        suffix="Number step skipped. Use !finishlinking to finish."
+    else:
+        suffix="Number step skipped. Follow the remaining account-linking and verification steps before !finishlinking."
+    await ctx.reply(f"Driver number {number:03d} confirmed and retained. {suffix}",mention_author=False)
+    await refresh_unified_registration(member.id)
+
+
 @bot.command(name="skip")
 async def skip_optional_provider(ctx):
     import unified_registration_workflow_v2 as registration
@@ -10669,6 +10760,8 @@ async def myregistration(ctx):
             if 'selected_sources' in view:
                 selection=view.get('selected_sources')
                 lines.append("Selected platforms: "+("Choose via !providers" if selection is None else ", ".join(selection) or "None"))
+            if sequence.assigned_number(view.get('assigned_driver_number')):
+                lines.append(f"Driver number {view['assigned_driver_number']:03d} retained; no $getnumber needed.")
             from driver_number_roles import DRIVER_ROLE_ID
             if ctx.author.id==ctx.guild.owner_id or DRIVER_ROLE_ID in {r.id for r in ctx.author.roles}:
                 lines.append("Current A&T access: active. You can add accounts via /register.")

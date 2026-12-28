@@ -31,6 +31,8 @@ class CareerView(discord.ui.View):
     def embed(self):
         d=self.data;rows=self.rows();pages=max(1,math.ceil(len(rows)/5))
         embed=discord.Embed(title=f"{safe(d['name'],70)} · CAREER DETAILS",description='Driver '+(d.get('driverNumber') or '—')+(' · RECENT CREDITED DELIVERIES' if self.themed else ''),colour=0x36C5F0)
+        if d.get("staffTitles"):
+            embed.add_field(name="Current A&T staff titles",value="\n".join(safe(t) for t in d["staffTitles"]),inline=False)
         if not self.themed:
             embed.add_field(name='Recorded best month',value=f"{d['bestMonthMiles']:,} mi" if d.get('bestMonthMiles') is not None else 'Unavailable')
             embed.add_field(name='Longest Real job',value=f"{d['longestJob']:,} mi" if d.get('longestJob') else 'Unavailable')

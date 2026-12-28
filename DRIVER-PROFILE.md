@@ -65,3 +65,15 @@ Card faces share a high-contrast upright data type system, consistently spaced
 identity fields, wrapped names/roles and full-size mileage values. HaulMP is
 labelled as a dedicated separate mileage tracker on the front; ownership and
 credit evidence stay in the detailed view. No credit or progression rules change.
+
+Staff titles on all Tacho editions are read from current Discord roles, with
+explicit A&T owner, general manager, department managers and team titles.
+The highest job is shown first, actual additional roles appear on the card
+and in Career Details; membership, mileage, badges and website permissions
+are unaffected. Staff assignments are reflected on the next profile view
+and in recently cached public cards when roles change.
+
+In their own VERIFY room, the A&T Owner, A&T General Manager, Recruitment
+Manager and Recruitment Team may type `!skipnumber` to confirm and reuse an
+authoritatively allocated driver number. This does not allocate a number,
+change roles, skip Steam/provider checks, or replace `!finishlinking`.
