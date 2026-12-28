@@ -1,5 +1,7 @@
 """Resumable optional platform steps, independent of provider identity/mileage."""
 import os
+import hashlib
+import json
 ORDER=('trucksbook','trucky','haulmp')
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS driver_onboarding_skips (
@@ -18,6 +20,14 @@ CREATE TABLE IF NOT EXISTS driver_onboarding_selections (
  PRIMARY KEY(discord_user_id,verification_channel_id)
 );
 ALTER TABLE driver_onboarding_selections ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ;
+ALTER TABLE driver_verifications ADD COLUMN IF NOT EXISTS staff_step5_bypass BOOLEAN NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS driver_onboarding_staff_approvals (
+ discord_user_id BIGINT NOT NULL, verification_channel_id BIGINT NOT NULL,
+ approved_by BIGINT NOT NULL, driver_number INT NOT NULL CHECK(driver_number BETWEEN 1 AND 999),
+ snapshot_sha256 TEXT NOT NULL CHECK(snapshot_sha256 ~ '^[0-9a-f]{64}$'),
+ approved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ PRIMARY KEY(discord_user_id,verification_channel_id)
+);
 """
 def enabled(env=None):
     env=os.environ if env is None else env
@@ -42,7 +52,7 @@ def selection_defaults(view):
 def linked(view,provider):
     if provider=='haulmp':
         return bool(view.get('haulmp_verified') or view.get('haulmp_requested'))
-    return view.get('accounts',{}).get(provider,{}).get('status') in ('Linked','Verified') or provider in view.get('verified_sources',())
+    return view.get('accounts',{}).get(provider,{}).get('status') in ('Linked','Verified','A&T tracking linked') or provider in view.get('verified_sources',())
 
 async def choices(conn,user,channel):
     rows=await conn.fetch("""SELECT provider FROM driver_onboarding_skips
@@ -69,7 +79,7 @@ def stage(view):
     if selected is None:return 0
     next_optional=next((ORDER.index(provider)+2 for provider in selected if not resolved(view,provider)),None)
     if next_optional:return next_optional
-    return 6 if eligible_provider(view) and assigned_number(view.get('assigned_driver_number')) else 5
+    return 6 if can_confirm(view) else 5
 
 def provider_stage_allowed(view,provider):
     if provider not in ORDER:return False
@@ -80,8 +90,72 @@ def can_reserve_number(view):
     selected=selected_order(view)
     return view.get('steam_status')=='Verified' and selected is not None and all(resolved(view,p) for p in selected) and eligible_provider(view)
 
+def staff_step5_eligible(view):
+    selected=selected_order(view)
+    return (assigned_number(view.get('assigned_driver_number'))
+            and view.get('steam_status')=='Verified' and selected is not None
+            and all(resolved(view,p) for p in selected)
+            and any(linked(view,p) for p in selected))
+
 def can_confirm(view):
-    return can_reserve_number(view) and assigned_number(view.get('assigned_driver_number'))
+    if can_reserve_number(view) and assigned_number(view.get('assigned_driver_number')):
+        return True
+    return bool(view.get('staff_step5_approved') and staff_step5_eligible(view))
+
+def staff_step5_fingerprint(steam,number,selected,skipped,strict,haulmp_claim):
+    """Bound approval to exact current identities, number and platform choices.
+    No bare claim, skipped-all configuration, missing Steam or ambiguous HMP
+    claim may qualify. Verify status changes do not alter a stable account ID.
+    """
+    if not steam or not steam.get('verified_at') or not steam.get('steam_id64') or not assigned_number(number) or selected is None:
+        return None
+    accounts={}
+    for p in ORDER[:2]:
+        account=strict.get(p,{})
+        if account.get('status') in ('Verified','Linked — verification pending','A&T tracking linked') and account.get('id'):
+            accounts[p]=str(account['id'])
+    if haulmp_claim and haulmp_claim[0] and haulmp_claim[1]:
+        accounts['haulmp']=tuple(map(str,haulmp_claim))
+    if not all(p in accounts or p in skipped for p in selected) or not any(p in accounts for p in selected):
+        return None
+    payload=[str(steam['steam_id64']),str(steam['verified_at']),number,list(selected),sorted(skipped),accounts]
+    return hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+async def staff_approval_valid(conn,user,channel,steam,number,selected,skipped,strict,haulmp_requested):
+    if not assigned_number(number) or selected is None or not steam or not steam.get('verified_at') or not steam.get('steam_id64'):return False
+    row=await conn.fetchrow("""SELECT driver_number,snapshot_sha256 FROM driver_onboarding_staff_approvals
+        WHERE discord_user_id=$1 AND verification_channel_id=$2""",user,channel)
+    if not row or row.get('driver_number')!=number or not row.get('snapshot_sha256'):return False
+    from provider_cards import haulmp_public_claim
+    claim=await haulmp_public_claim(conn,user) if haulmp_requested else None
+    fingerprint=staff_step5_fingerprint(steam,number,selected,skipped,strict,claim)
+    return bool(fingerprint and fingerprint==row['snapshot_sha256'])
+
+async def approve_staff_step5(pool,user,channel,actor):
+    """Save only a room-bound onboarding approval; no identity/mileage writes."""
+    if not selection_enabled():return False
+    from provider_cards import accounts,haulmp_requested,haulmp_public_claim
+    from driver_number_integration import assigned_number as get_number
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            session=await conn.fetchrow("SELECT status,verification_channel_id FROM unified_registration_sessions WHERE discord_user_id=$1 FOR UPDATE",user)
+            if not session or session['status']=='cancelled' or session['verification_channel_id']!=channel:return False
+            profile=await conn.fetchrow("SELECT status FROM unified_driver_profiles WHERE discord_user_id=$1 FOR UPDATE",user)
+            if not profile or profile['status']=='suspended' or not await room_editable(conn,user,channel):return False
+            steam=await conn.fetchrow("SELECT steam_id64,verified_at FROM unified_steam_links WHERE discord_user_id=$1 FOR UPDATE",user)
+            number=get_number(user)
+            selected=await selection(conn,user,channel)
+            skipped=await choices(conn,user,channel)
+            strict=await accounts(conn,user)
+            claim=await haulmp_public_claim(conn,user) if await haulmp_requested(conn,user) else None
+            fingerprint=staff_step5_fingerprint(steam,number,selected,skipped,strict,claim)
+            if not fingerprint:return False
+            await conn.execute("""INSERT INTO driver_onboarding_staff_approvals
+                (discord_user_id,verification_channel_id,approved_by,driver_number,snapshot_sha256)
+                VALUES($1,$2,$3,$4,$5) ON CONFLICT(discord_user_id,verification_channel_id)
+                DO UPDATE SET approved_by=EXCLUDED.approved_by,driver_number=EXCLUDED.driver_number,
+                    snapshot_sha256=EXCLUDED.snapshot_sha256,approved_at=NOW()""",user,channel,actor,number,fingerprint)
+            return True
 
 async def room_editable(conn,user,channel):
     """Current private room may be reopened for a driver with completed history.

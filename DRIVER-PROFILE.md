@@ -73,7 +73,13 @@ and in Career Details; membership, mileage, badges and website permissions
 are unaffected. Staff assignments are reflected on the next profile view
 and in recently cached public cards when roles change.
 
-In their own VERIFY room, the A&T Owner, A&T General Manager, Recruitment
-Manager and Recruitment Team may type `!skipnumber` to confirm and reuse an
-authoritatively allocated driver number. This does not allocate a number,
-change roles, skip Steam/provider checks, or replace `!finishlinking`.
+In an existing driver's private VERIFY room, the A&T Owner, A&T General
+Manager, Recruitment Manager or Recruitment Team may type `!skipnumber`
+to approve Step 5. The applicant must have a persisted, uniquely assigned
+driver number, verified Steam, accepted application/current access and every
+selected platform linked or skipped with at least one connected account.
+The approval is bound to the exact room, Steam identity, selected accounts
+and number and rechecked under the registration lock. Only the applicant's
+own `!finishlinking` completes onboarding. Staff approval creates no provider
+ownership, credit, achievement, number allocation or role change. A receipt
+completed solely through this exception cannot authorize TrucksBook mileage.

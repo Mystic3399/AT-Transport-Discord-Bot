@@ -646,6 +646,7 @@ registration_embed_locks = {}
 async def refresh_unified_registration(discord_user_id):
     """Update one durable verification embed; never call role/mileage writers."""
     import unified_registration_workflow_v2 as registration
+    import onboarding_sequence
     if not registration.enabled() or db_pool is None:
         return
     lock = registration_embed_locks.setdefault(discord_user_id, asyncio.Lock())
@@ -681,9 +682,10 @@ async def refresh_unified_registration(discord_user_id):
                 value="Identity reviewed; tracking scope separately checked." if view.get("haulmp_verified") else "\n".join(provider_cards.haulmp_reporting_summary()),inline=False)
         if onboarding_sequence.assigned_number(view.get("assigned_driver_number")):
             number_copy=f"{view['assigned_driver_number']:03d} • retained; no $getnumber needed."
-            current_member=channel.guild.get_member(discord_user_id)
-            if current_member and tachograph.STAFF_NUMBER_REUSE_TITLES.intersection(tachograph.company_titles(current_member,GUILD_ID)):
-                number_copy+="\nStaff: type `!skipnumber` to confirm and skip the number step."
+            if view.get('staff_step5_approved'):
+                number_copy+="\nStep 5 approved by A&T staff."
+            elif onboarding_sequence.staff_step5_eligible(view):
+                number_copy+="\nAuthorised recruitment staff: `!skipnumber` in this room to approve Step 5."
             embed.add_field(name="Driver number — already assigned",value=number_copy,inline=False)
         embed.set_footer(text="Linked records your chosen provider account. Verified requires ownership evidence. Mileage is processed separately.")
         message_id = session.get("verification_message_id")
@@ -3469,6 +3471,7 @@ async def replay_saved_trucksbook_jobs():
                 JOIN driver_verifications v USING(discord_user_id)
                 WHERE v.trucksbook_user_id::text=$1
                   AND v.status='completed' AND v.completed_at IS NOT NULL
+                  AND NOT COALESCE((to_jsonb(v)->>'staff_step5_bypass')::boolean,false)
                   AND d.trucksbook_user_id IS NULL
                   AND LEFT(d.trucksbook_name,18)<>'__unlinked_driver_'
                   AND NOT EXISTS(SELECT 1 FROM unified_driver_profiles p
@@ -9903,48 +9906,49 @@ async def choose_providers_command(ctx,*,platforms:str=None):
 
 @bot.command(name="skipnumber")
 async def skip_existing_driver_number(ctx):
-    """Staff-only acknowledgement of a previously allocated driver number."""
+    """Authorised recruitment staff approve step 5 for the driver in this VERIFY room."""
     import unified_registration_workflow_v2 as registration
     import accepted_application_onboarding
     from driver_number_integration import assigned_number
-    if (not registration.enabled() or not onboarding_sequence.enabled()
+    if (not registration.enabled() or not onboarding_sequence.selection_enabled()
             or ctx.guild is None or ctx.guild.id != GUILD_ID
             or ctx.author.bot or db_pool is None):
         return
+    # A stored VERIFY room, not a user-supplied mention/ID or channel name.
     verification = await get_verification_by_channel(ctx.channel.id)
-    if not verification or int(verification["discord_user_id"]) != ctx.author.id:
-        await ctx.reply("Use !skipnumber only in your own private VERIFY channel.", mention_author=False)
+    if (not verification or verification.get("status") not in ("pending","confirmed","completed")
+            or ctx.channel.permissions_for(ctx.guild.default_role).view_channel):
+        await ctx.reply("Use !skipnumber in an active private A&T VERIFY channel.",mention_author=False)
         return
     try:
-        member = await ctx.guild.fetch_member(ctx.author.id)
+        actor=await ctx.guild.fetch_member(ctx.author.id)
+        if not tachograph.STAFF_NUMBER_REUSE_TITLES.intersection(tachograph.company_titles(actor,GUILD_ID)) or welcome_access_system.is_restricted(actor):
+            await ctx.reply("!skipnumber is for the A&T Owner, General Manager, Recruitment Manager and Recruitment Team.",mention_author=False)
+            return
+        target=await ctx.guild.fetch_member(int(verification["discord_user_id"]))
     except (discord.HTTPException, discord.NotFound):
-        await ctx.reply("Could not check your current staff roles. Please try again.", mention_author=False)
+        await ctx.reply("Could not confirm the current staff/driver identity. Please try again.",mention_author=False)
         return
-    if not tachograph.STAFF_NUMBER_REUSE_TITLES.intersection(tachograph.company_titles(member,GUILD_ID)):
-        await ctx.reply("!skipnumber is for the A&T Owner, General Manager, Recruitment Manager and Recruitment Team.", mention_author=False)
-        return
-    if not await accepted_application_onboarding.accepted_member_or_bridge(member):
-        await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False)
-        return
-    number = assigned_number(member.id)
+    if target.bot or not ctx.channel.permissions_for(target).view_channel:
+        await ctx.reply("The applicant's private VERIFY channel could not be confirmed.",mention_author=False);return
+    if not await accepted_application_onboarding.accepted_member_or_bridge(target):
+        await ctx.reply("This driver's current A&T acceptance must be confirmed first.",mention_author=False);return
+    number=assigned_number(target.id)
     if not onboarding_sequence.assigned_number(number):
-        await ctx.reply("No driver number is assigned to your account. Use $getnumber when eligible; no number has been allocated or changed.",mention_author=False)
-        return
-    view = await registration.state(db_pool,member.id)
-    session = view.get("session")
-    if (not session or session["verification_channel_id"] != ctx.channel.id
-            or session["status"] == "cancelled" or view.get("assigned_driver_number") != number):
-        await ctx.reply("Your registration room or driver number could not be confirmed. No changes made.",mention_author=False)
-        return
-    # The normal workflow already advances to Step 6 if a valid number
-    # exists. Explicitly acknowledge the skipped step and re-render the
-    # current instruction; never allocate, award, or certify an account.
-    if onboarding_sequence.can_confirm(view):
-        suffix="Number step skipped. Use !finishlinking to finish."
-    else:
-        suffix="Number step skipped. Follow the remaining account-linking and verification steps before !finishlinking."
-    await ctx.reply(f"Driver number {number:03d} confirmed and retained. {suffix}",mention_author=False)
-    await refresh_unified_registration(member.id)
+        await ctx.reply("This driver has no authoritatively assigned number. !skipnumber has made no changes.",mention_author=False);return
+    view=await registration.state(db_pool,target.id)
+    session=view.get('session')
+    if (not session or session['verification_channel_id']!=ctx.channel.id
+            or session['status']=='cancelled' or view.get('assigned_driver_number')!=number):
+        await ctx.reply("The driver's room or number could not be confirmed. No changes made.",mention_author=False);return
+    if not onboarding_sequence.staff_step5_eligible(view):
+        await ctx.reply("Step 5 cannot be approved yet. The driver must verify Steam and link or skip every selected platform, with at least one connected tracking account.",mention_author=False);return
+    # Approval is persisted under the same registration lock as provider
+    # choices, bound to exact current number and links. No role or mileage write.
+    if not await onboarding_sequence.approve_staff_step5(db_pool,target.id,ctx.channel.id,actor.id):
+        await ctx.reply("The driver's current number or account choices changed or could not be confirmed. No approval recorded.",mention_author=False);return
+    await ctx.reply(f"✅ Step 5 approved for driver {number:03d}. Existing number retained. The driver can now use !finishlinking. Account ownership and mileage checks are unchanged.",mention_author=False)
+    await refresh_unified_registration(target.id)
 
 
 @bot.command(name="skip")

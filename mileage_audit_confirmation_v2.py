@@ -174,6 +174,7 @@ async def audit_account_matches(conn, candidate, *, lock=False):
         WHERE d.discord_user_id=$1 AND d.trucksbook_user_id IS NULL
           AND LEFT(d.trucksbook_name, 18)<>'__unlinked_driver_'
           AND v.status='completed' AND v.completed_at IS NOT NULL
+          AND NOT COALESCE((to_jsonb(v)->>'staff_step5_bypass')::boolean,false)
           AND NOT EXISTS (
               SELECT 1 FROM unified_driver_profiles p
               WHERE p.discord_user_id=$1 AND p.status='suspended'

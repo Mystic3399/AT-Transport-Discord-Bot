@@ -35,6 +35,7 @@ async def completed_owner(conn, account=None, user=None, *, readonly=False):
           AND l.provider_account_id ~ '^[1-9][0-9]{0,18}$'
           AND c.status IN ('pending','approved')
           AND r.status='approved' AND v.status='completed'
+          AND NOT COALESCE((to_jsonb(v)->>'staff_step5_bypass')::boolean,false)
           AND v.completed_at IS NOT NULL AND s.verified_at IS NOT NULL
           AND c.submitted_at<=v.completed_at AND s.verified_at<=v.completed_at
           AND ($1::text IS NULL OR l.provider_account_id=$1)
@@ -91,6 +92,7 @@ async def restore_confirmation_receipts(pool, channel, bot_id):
                      unified_provider_links l
                 WHERE v.discord_user_id=$1 AND v.verification_channel_id=$2
                   AND v.status='completed'
+                  AND NOT COALESCE((to_jsonb(v)->>'staff_step5_bypass')::boolean,false)
                   AND (v.completed_at IS NULL OR v.completed_at<$3)
                   AND r.discord_user_id=$1 AND r.verification_channel_id=$2
                   AND r.status='approved' AND r.created_at<=$3

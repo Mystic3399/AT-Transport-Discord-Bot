@@ -76,6 +76,7 @@ async def state(pool, user_id):
             selected=None
             verified_sources=()
             number=None
+            staff_step5_approved=False
             if sequence:
                 from provider_cards import haulmp_requested,accounts as strict_accounts
                 from haulmp_link_review import confirmable
@@ -88,6 +89,9 @@ async def state(pool, user_id):
                 strict=await strict_accounts(conn,user_id)
                 verified_sources=tuple(p for p in ('trucksbook','trucky') if strict[p]['status']=='Verified')
                 number=assigned_number(user_id)
+                if selection_enabled and session and session['status']!='cancelled' and profile and profile['status']!='suspended':
+                    staff_step5_approved=await onboarding_sequence.staff_approval_valid(
+                        conn,user_id,session['verification_channel_id'],steam,number,selected,skipped,strict,haulmp_selected)
             legacy = None
             if not any(r['provider'] == 'trucksbook' for r in links):
                 if await conn.fetchval("SELECT to_regclass('public.driver_links')"):
@@ -113,13 +117,13 @@ async def state(pool, user_id):
     steam_verified = bool(steam and steam['verified_at'] is not None)
     ready = bool(steam_verified and profile and profile['status'] == 'active'
                  and session and session['status'] == 'approved'
-                 and (haulmp_verified or any(a['status'] in ('Linked', 'Verified') for a in accounts.values())))
+                 and (haulmp_verified or staff_step5_approved or any(a['status'] in ('Linked', 'Verified') for a in accounts.values())))
     return dict(session=dict(session) if session else None,
                 steam_id64=steam['steam_id64'] if steam_verified else None,
                 steam_status='Verified' if steam_verified else 'Pending' if steam_pending else 'Not Linked',
                 accounts=accounts, ready=ready,haulmp_requested=haulmp_selected,haulmp_verified=haulmp_verified,
                 onboarding_sequence=sequence,skipped_sources=skipped,verified_sources=verified_sources,
-                assigned_driver_number=number,
+                assigned_driver_number=number,staff_step5_approved=staff_step5_approved,
                 **({'selected_sources':selected} if selection_enabled else {}))
 
 
@@ -182,7 +186,7 @@ async def complete_if_ready(pool, user_id, channel_id=None):
             profile = await conn.fetchrow('SELECT status FROM unified_driver_profiles WHERE discord_user_id=$1 FOR UPDATE', user_id)
             if not profile or profile['status'] == 'suspended':
                 return False
-            steam = await conn.fetchrow('SELECT verified_at FROM unified_steam_links WHERE discord_user_id=$1 FOR UPDATE', user_id)
+            steam = await conn.fetchrow('SELECT steam_id64,verified_at FROM unified_steam_links WHERE discord_user_id=$1 FOR UPDATE', user_id)
             links = await conn.fetch('SELECT provider FROM unified_provider_links WHERE discord_user_id=$1 FOR UPDATE', user_id)
             if not steam or steam['verified_at'] is None:
                 return False
@@ -190,6 +194,7 @@ async def complete_if_ready(pool, user_id, channel_id=None):
             # serialises edits. A stale !finishlinking view must not mark the
             # room completed while a newly selected provider is unresolved.
             import onboarding_sequence
+            staff_bypass=False
             if channel_id is not None and onboarding_sequence.selection_enabled():
                 from provider_cards import accounts as strict_accounts,haulmp_requested
                 from haulmp_link_review import confirmable
@@ -204,8 +209,14 @@ async def complete_if_ready(pool, user_id, channel_id=None):
                       'haulmp_requested':await haulmp_requested(conn,user_id),
                       'haulmp_verified':await confirmable(conn,user_id,channel_id),
                       'assigned_driver_number':assigned_number(user_id)}
-                if not onboarding_sequence.can_confirm(gate):return False
-            if not links:
+                if not onboarding_sequence.can_confirm(gate):
+                    if not onboarding_sequence.staff_step5_eligible(gate):return False
+                    gate['staff_step5_approved']=await onboarding_sequence.staff_approval_valid(
+                        conn,user_id,channel_id,steam,gate['assigned_driver_number'],gate['selected_sources'],
+                        gate['skipped_sources'],strict,gate['haulmp_requested'])
+                    if not onboarding_sequence.can_confirm(gate):return False
+                    staff_bypass=True
+            if not links and not staff_bypass:
                 from haulmp_link_review import confirmable
                 if channel_id is None or not await confirmable(conn,user_id,channel_id):
                     return False
@@ -216,9 +227,14 @@ async def complete_if_ready(pool, user_id, channel_id=None):
                     await onboarding_sequence.mark_finished(conn,user_id,channel_id)
                 # Applicant confirmation completes only this legacy onboarding row;
                 # preserve account IDs, mileage and historical profile records.
-                await conn.execute("""UPDATE driver_verifications SET status='completed',completed_at=NOW()
-                    WHERE discord_user_id=$1 AND verification_channel_id=$2
-                      AND status IN ('pending','confirmed','completed')""", user_id, channel_id)
+                if onboarding_sequence.selection_enabled():
+                    await conn.execute("""UPDATE driver_verifications SET status='completed',completed_at=NOW(),
+                        staff_step5_bypass=$3 WHERE discord_user_id=$1 AND verification_channel_id=$2
+                          AND status IN ('pending','confirmed','completed')""",user_id,channel_id,staff_bypass)
+                else:
+                    await conn.execute("""UPDATE driver_verifications SET status='completed',completed_at=NOW()
+                        WHERE discord_user_id=$1 AND verification_channel_id=$2
+                          AND status IN ('pending','confirmed','completed')""", user_id, channel_id)
     return True
 
 
@@ -235,6 +251,9 @@ async def cancel_registration(pool, user_id, channel_id):
             await conn.execute("UPDATE unified_registration_sessions SET status='cancelled',updated_at=NOW() WHERE discord_user_id=$1", user_id)
             await conn.execute('''UPDATE unified_steam_auth_states SET consumed_at=NOW()
                 WHERE discord_user_id=$1 AND consumed_at IS NULL''', user_id)
+            import onboarding_sequence
+            if onboarding_sequence.selection_enabled():
+                await conn.execute('DELETE FROM driver_onboarding_staff_approvals WHERE discord_user_id=$1 AND verification_channel_id=$2',user_id,channel_id)
             await conn.execute("""UPDATE driver_verifications SET status='cancelled',completed_at=NOW()
                 WHERE discord_user_id=$1 AND verification_channel_id=$2
                   AND status IN ('pending','confirmed')""", user_id, channel_id)

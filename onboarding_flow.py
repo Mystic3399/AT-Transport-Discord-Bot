@@ -172,7 +172,7 @@ def sequence_instruction(view):
     if step==5:
         if onboarding_sequence.assigned_number(view.get('assigned_driver_number')):
             details+=f"**Existing driver number {view['assigned_driver_number']:03d} retained.** No need to run `$getnumber` again.\n\n"
-            details+='Complete the remaining tracking-account checks; your existing number does not need to be reissued.'
+            details+='Complete the remaining tracking-account checks, or ask authorised A&T recruitment staff to approve Step 5 in this room using `!skipnumber`. Your existing number does not need to be reissued.'
             return panel('🔗 STEP 5 OF 6 • Complete account checks',details)
         if onboarding_sequence.can_reserve_number(view):
             details+='Your verified source is ready. Copy this command to reserve your unique driver number:\n```\n$getnumber\n```\n No Driver role is granted yet.'
@@ -180,6 +180,8 @@ def sequence_instruction(view):
             details+='At least one independently verified provider is needed before reserving a driver number. Membership-only checks do not qualify until a tracking account is securely connected. You can add a source via `!providers` without disconnecting existing accounts.'
         return panel('🔢 STEP 5 OF 6 • Reserve driver number (required)',details)
     details+=f"**Assigned driver number:** {view['assigned_driver_number']:03d} • retained automatically. No `$getnumber` needed.\n\n"
+    if view.get('staff_step5_approved'):
+        details+='**Step 5 approved by A&T staff.** This permits onboarding only; independent tracking and mileage checks remain unchanged.\n\n'
     details+='Check your accounts, then copy:\n```\n!finishlinking\n```\nOnly this final command can complete onboarding and grant Driver role. You can add accounts later via /register.'
     return panel('🏁 STEP 6 OF 6 • Finish linking (required)',details)
 

@@ -202,14 +202,22 @@ def test_active_public_report_summary_does_not_qualify_haulmp_only():
         v['verified_sources']=()
         assert seq.stage(v)==5 and not seq.can_confirm(v)
 
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("staff,number,session_ok,verified,allowed",[
-    ("A&T Owner",1,True,True,True),("A&T General Manager",5,True,True,True),
-    ("Recruitment Manager",7,True,True,True),("Recruitment Team",17,True,True,True),
-    ("A&T Driver",17,True,True,False),("Recruitment Team",None,True,True,False),
-    ("Recruitment Team",17,False,True,False),("Recruitment Team",17,True,False,True),
+@pytest.mark.parametrize("staff,number,session_ok,steam_ok,platform_ok,private,accepted_ok,allowed",[
+    ("A&T Owner",14,True,True,True,True,True,True),
+    ("A&T General Manager",14,True,True,True,True,True,True),
+    ("Recruitment Manager",14,True,True,True,True,True,True),
+    ("Recruitment Team",14,True,True,True,True,True,True),
+    ("A&T Driver",14,True,True,True,True,True,False),
+    ("Recruitment Team",None,True,True,True,True,True,False),
+    ("Recruitment Team",14,False,True,True,True,True,False),
+    ("Recruitment Team",14,True,False,True,True,True,False),
+    ("Recruitment Team",14,True,True,False,True,True,False),
+    ("Recruitment Team",14,True,True,True,False,True,False),
+    ("Recruitment Team",14,True,True,True,True,False,False),
 ])
-async def test_staff_skipnumber_exact_private_command_keeps_number_and_proofs(staff,number,session_ok,verified,allowed,monkeypatch):
+async def test_staff_skipnumber_approves_other_driver_in_verify_room(staff,number,session_ok,steam_ok,platform_ok,private,accepted_ok,allowed,monkeypatch):
     import ast
     from pathlib import Path
     from types import SimpleNamespace as N
@@ -217,28 +225,133 @@ async def test_staff_skipnumber_exact_private_command_keeps_number_and_proofs(st
     import unified_registration_workflow_v2 as reg
     import accepted_application_onboarding as accepted
     monkeypatch.setattr(reg,"enabled",lambda:True)
-    monkeypatch.setattr(seq,"enabled",lambda:True)
-    monkeypatch.setattr(numbers,"assigned_number",lambda uid:number)
-    monkeypatch.setattr(accepted,"accepted_member_or_bridge",AsyncMock(return_value=True))
-    state=view(tb="Verified" if verified else "Linked",skipped=("trucky","haulmp"),
-               verified_sources=("trucksbook",) if verified else (),number=number)
+    monkeypatch.setattr(seq,"selection_enabled",lambda:True)
+    monkeypatch.setattr(numbers,"assigned_number",lambda uid:number if uid==42 else 1)
+    monkeypatch.setattr(accepted,"accepted_member_or_bridge",AsyncMock(return_value=accepted_ok))
+    state=dict(view(steam="Verified" if steam_ok else "Not Linked",tb="Linked" if platform_ok else "Not Linked",number=number),selected_sources=("trucksbook",))
     state.update(session={"status":"pending","verification_channel_id":10 if session_ok else 11})
     monkeypatch.setattr(reg,"state",AsyncMock(return_value=state))
+    approval=AsyncMock(return_value=True)
+    monkeypatch.setattr(seq,"approve_staff_step5",approval)
     node=next(n for n in ast.parse(Path("bot.py").read_text()).body if getattr(n,"name",None)=="skip_existing_driver_number")
     node.decorator_list=[]
-    guild=N(id=1,owner_id=99)
-    member=N(id=42,bot=False,roles=[N(name=staff)],guild=guild)
-    guild.fetch_member=AsyncMock(return_value=member)
-    ctx=N(guild=guild,channel=N(id=10),author=member,reply=AsyncMock())
+    default=N(id=1)
+    guild=N(id=1,owner_id=99,default_role=default)
+    actor=N(id=77,bot=False,roles=[N(name=staff,id=9)],guild=guild)
+    target=N(id=42,bot=False,roles=[N(name="A&T Driver",id=8)],guild=guild)
+    guild.fetch_member=AsyncMock(side_effect=lambda uid: actor if uid==77 else target)
+    channel=N(id=10,permissions_for=lambda member:N(view_channel=(not private if member is default else True)))
+    ctx=N(guild=guild,channel=channel,author=actor,reply=AsyncMock())
     refresh=AsyncMock()
     ns=dict(GUILD_ID=1,db_pool=object(),onboarding_sequence=seq,tachograph=tachograph,discord=discord,
-       get_verification_by_channel=AsyncMock(return_value={"discord_user_id":42}),
-       refresh_unified_registration=refresh)
+       get_verification_by_channel=AsyncMock(return_value={"discord_user_id":42,"status":"pending"}),
+       refresh_unified_registration=refresh,welcome_access_system=N(is_restricted=lambda m:False))
     exec(compile(ast.Module(body=[node],type_ignores=[]),"bot.py","exec"),ns)
     await ns["skip_existing_driver_number"](ctx)
-    assert ("Number step skipped" in ctx.reply.await_args.args[0])==allowed
+    assert ("Step 5 approved for driver 014" in ctx.reply.await_args.args[0])==allowed
     assert refresh.await_count==int(allowed)
+    assert approval.await_count==int(allowed)
     if allowed:
-        assert f"{number:03d} confirmed and retained" in ctx.reply.await_args.args[0]
-        assert seq.can_confirm(state)==verified
-        if not verified:assert "remaining account-linking and verification" in ctx.reply.await_args.args[0]
+        approval.assert_awaited_once_with(ns["db_pool"],42,10,77)
+        refresh.assert_awaited_once_with(42)
+
+def test_staff_approval_changes_on_number_identity_selection_and_links():
+    steam={"steam_id64":"76561198888888888","verified_at":"timestamp"}
+    strict={"trucksbook":{"status":"Linked — verification pending","id":"123"},"trucky":{"status":"Not linked","id":None}}
+    f=seq.staff_step5_fingerprint(steam,14,("trucksbook","haulmp"),(),strict,("uuid","handle"))
+    assert f and len(f)==64
+    assert seq.staff_step5_fingerprint(steam,15,("trucksbook","haulmp"),(),strict,("uuid","handle"))!=f
+    assert seq.staff_step5_fingerprint(steam,14,("trucksbook",),(),strict,None)!=f
+    assert seq.staff_step5_fingerprint(steam,14,("trucksbook","haulmp"),(),strict,("different","handle"))!=f
+    assert seq.staff_step5_fingerprint(steam,14,("trucksbook","haulmp"),(),strict,None) is None
+    assert seq.staff_step5_fingerprint(steam,None,("trucksbook",),(),strict,None) is None
+    assert seq.staff_step5_fingerprint(steam,14,(),(),strict,None) is None
+    assert seq.staff_step5_fingerprint(steam,14,("trucky",),(),strict,None) is None
+    assert seq.staff_step5_fingerprint({},14,("trucksbook",),(),strict,None) is None
+
+def test_staff_step5_does_not_change_ordinary_number_or_provider_gate():
+    v=dict(view(tb="Linked",number=14),selected_sources=("trucksbook",))
+    assert seq.stage(v)==5 and not seq.can_confirm(v)
+    approved=dict(v,staff_step5_approved=True)
+    assert seq.stage(approved)==6 and seq.can_confirm(approved)
+    assert not seq.can_reserve_number(approved) and not seq.eligible_provider(approved)
+    assert not seq.can_confirm(dict(approved,assigned_driver_number=None))
+    assert not seq.can_confirm(dict(approved,steam_status="Not Linked"))
+    assert not seq.can_confirm(dict(approved,selected_sources=("trucky",)))
+    assert not seq.can_confirm(dict(approved,selected_sources=()))
+    assert "Step 5 approved by A&T staff" in flow.instruction(approved).description
+
+@pytest.mark.asyncio
+async def test_completion_marked_staff_exception_only_when_strict_gate_fails():
+    import unified_registration_workflow_v2 as workflow
+    import provider_cards,haulmp_link_review,driver_number_integration
+    db=DB();steam={"steam_id64":"76561198888888888","verified_at":"timestamp"}
+    db.fetchrow=AsyncMock(side_effect=[{"status":"approved","verification_channel_id":10},{"status":"active"},steam])
+    db.fetch=AsyncMock(return_value=[{"provider":"trucksbook"}]);db.execute=AsyncMock()
+    strict={"trucksbook":{"status":"Linked — verification pending","id":"123"},"trucky":{"status":"Not linked"}}
+    with patch.dict(seq.os.environ,SELECT_ENV,clear=True),patch.object(workflow,"enabled",return_value=True),patch.object(provider_cards,"accounts",AsyncMock(return_value=strict)),patch.object(provider_cards,"haulmp_requested",AsyncMock(return_value=False)),patch.object(haulmp_link_review,"confirmable",AsyncMock(return_value=False)),patch.object(driver_number_integration,"assigned_number",return_value=14),patch.object(seq,"selection",AsyncMock(return_value=("trucksbook",))),patch.object(seq,"choices",AsyncMock(return_value=())),patch.object(seq,"staff_approval_valid",AsyncMock(return_value=True)) as approved:
+        assert await workflow.complete_if_ready(db,42,10)
+        approved.assert_awaited_once()
+        completion=next(c for c in db.execute.await_args_list if "UPDATE driver_verifications" in c.args[0])
+        assert completion.args[1:]==(42,10,True)
+        assert not any("ownership_confirmed" in c.args[0] or "verified_at=" in c.args[0] or "miles" in c.args[0] for c in db.execute.await_args_list)
+        db.execute.reset_mock()
+        db.fetchrow.side_effect=[{"status":"approved","verification_channel_id":10},{"status":"active"},steam]
+        approved.return_value=False
+        assert not await workflow.complete_if_ready(db,42,10)
+        db.execute.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_approval_persisted_only_for_exact_complete_current_private_registration():
+    import provider_cards, driver_number_integration
+    steam={"steam_id64":"76561198888888888","verified_at":"time"}
+    db=DB();db.fetchrow=AsyncMock(side_effect=[{"status":"pending","verification_channel_id":10},{"status":"active"},steam])
+    db.execute=AsyncMock()
+    strict={"trucksbook":{"status":"Linked — verification pending","id":"123"},
+            "trucky":{"status":"Not linked","id":None}}
+    with patch.dict(seq.os.environ,SELECT_ENV,clear=True),patch.object(seq,"room_editable",AsyncMock(return_value=True)),patch.object(seq,"selection",AsyncMock(return_value=("trucksbook",))),patch.object(seq,"choices",AsyncMock(return_value=())),patch.object(provider_cards,"accounts",AsyncMock(return_value=strict)),patch.object(provider_cards,"haulmp_requested",AsyncMock(return_value=False)),patch.object(driver_number_integration,"assigned_number",return_value=14):
+        assert await seq.approve_staff_step5(db,42,10,77)
+        db.execute.assert_awaited_once()
+        args=db.execute.await_args.args
+        assert args[1:5]==(42,10,77,14)
+        fingerprint=args[5]
+        assert fingerprint==seq.staff_step5_fingerprint(steam,14,("trucksbook",),(),strict,None)
+        assert 'INSERT INTO driver_onboarding_staff_approvals' in args[0]
+        # Same room, number and account match. Different choice or link cannot
+        # use the already-recorded approval, even if the staff role is genuine.
+        db.fetchrow.side_effect=None
+        db.fetchrow.return_value={"driver_number":14,"snapshot_sha256":fingerprint}
+        assert await seq.staff_approval_valid(db,42,10,steam,14,("trucksbook",),(),strict,False)
+        assert not await seq.staff_approval_valid(db,42,10,steam,15,("trucksbook",),(),strict,False)
+        assert not await seq.staff_approval_valid(db,42,10,steam,14,("trucksbook","trucky"),(),strict,False)
+        changed={"trucksbook":{"status":"Linked — verification pending","id":"124"},"trucky":strict["trucky"]}
+        assert not await seq.staff_approval_valid(db,42,10,steam,14,("trucksbook",),(),changed,False)
+
+@pytest.mark.asyncio
+async def test_unverified_staff_approved_completion_is_not_company_trucksbook_mileage_assignment():
+    import completed_onboarding_tb_credit as credit
+    db=DB();db.fetch=AsyncMock(return_value=[])
+    with patch.object(credit,"enabled",return_value=True):
+        assert await credit.completed_owner(db,user=42,readonly=True) is None
+    sql=db.fetch.await_args.args[0]
+    assert "staff_step5_bypass" in sql and "NOT COALESCE" in sql
+    # Old legacy fallback must also exclude this receipt; independently
+    # verified provider/legacy credits remain separate and unchanged.
+    from pathlib import Path
+    assert "staff_step5_bypass" in Path("mileage_audit_confirmation_v2.py").read_text()
+    assert "staff_step5_bypass" in Path("bot.py").read_text()
+
+@pytest.mark.asyncio
+async def test_existing_haulmp_only_driver_can_finish_staff_approved_onboarding_without_mileage_proof():
+    import unified_registration_workflow_v2 as workflow
+    import provider_cards,haulmp_link_review,driver_number_integration
+    db=DB();steam={"steam_id64":"76561198888888888","verified_at":"timestamp"}
+    db.fetchrow=AsyncMock(side_effect=[{"status":"pending","verification_channel_id":10},{"status":"pending"},steam])
+    db.fetch=AsyncMock(return_value=[]);db.execute=AsyncMock()
+    strict={"trucksbook":{"status":"Not linked"},"trucky":{"status":"Not linked"}}
+    with patch.dict(seq.os.environ,SELECT_ENV,clear=True),patch.object(workflow,"enabled",return_value=True),patch.object(provider_cards,"accounts",AsyncMock(return_value=strict)),patch.object(provider_cards,"haulmp_requested",AsyncMock(return_value=True)),patch.object(haulmp_link_review,"confirmable",AsyncMock(return_value=False)),patch.object(driver_number_integration,"assigned_number",return_value=14),patch.object(seq,"selection",AsyncMock(return_value=("haulmp",))),patch.object(seq,"choices",AsyncMock(return_value=())),patch.object(seq,"staff_approval_valid",AsyncMock(return_value=True)):
+        assert await workflow.complete_if_ready(db,42,10)
+        completion=next(c for c in db.execute.await_args_list if "UPDATE driver_verifications" in c.args[0])
+        assert completion.args[1:]==(42,10,True)
+        assert {"unified_provider_claims","driver_haulmp_staff_review","processed_jobs"}.isdisjoint(
+            {q.split()[1] for q in (c.args[0] for c in db.execute.await_args_list)})
