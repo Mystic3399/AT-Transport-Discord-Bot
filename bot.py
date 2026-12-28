@@ -11,6 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import tachograph
+import trailer_catalog
 import career_details
 import career_ui
 import career_summary_art
@@ -8263,7 +8264,11 @@ async def assemble_hub_career(connection, member, profile, prefs):
         discordUserId=str(member.id),displayName=member.display_name,driverNumber=number,name=name,
         role=tachograph.company_role(member,GUILD_ID),division=prefs.get('division') if prefs.get('division') in divisions else divisions[0],
         availableDivisions=divisions,truckKey=prefs['truck_key'],truckLabel=tachograph.available_trucks().get(prefs['truck_key'],'Fleet truck'),
-        availableTrucks=tachograph.available_trucks(),countryCode=prefs.get('country_code'),country=country.get('name','Not set'),
+        availableTrucks=tachograph.available_trucks(),
+        trailerKey=trailer_catalog.chosen(prefs['truck_key'],prefs.get('trailer_key')),
+        trailerLabel=trailer_catalog.label(prefs['truck_key'],prefs.get('trailer_key')),
+        availableTrailers=trailer_catalog.available(prefs['truck_key']),
+        trailersByTruck=trailer_catalog.matrix(tachograph.available_trucks()),countryCode=prefs.get('country_code'),country=country.get('name','Not set'),
         realMiles=total,raceMiles=float(profile['trucky_race_miles']) if profile.get('trucky_race_miles') is not None else None,
         realJobs=int(profile.get('jobs_completed') or 0),longestJob=int(profile.get('longest_job_distance') or 0),
         realRank=rank(total),raceRank=rank(profile.get('trucky_race_miles'), race=True),
@@ -8293,7 +8298,8 @@ async def build_hub_career(member, settings=None):
                 except (ValueError,TypeError):
                     valid,reason=False,'Settings timestamp unavailable'
                 if valid:
-                    await connection.execute('''UPDATE driver_card_preferences SET truck_key=$2,country_code=$3,featured_achievement=$4,featured_track=$5,division=$6,preferences_updated_at=NOW() WHERE discord_user_id=$1''',member.id,settings['truckKey'],settings.get('countryCode'),settings.get('featuredAchievement'),settings.get('featuredTrack','real'),settings['division'])
+                    trailer=trailer_catalog.chosen(settings['truckKey'],settings.get('trailerKey',prefs.get('trailer_key')))
+                    await connection.execute('''UPDATE driver_card_preferences SET truck_key=$2,country_code=$3,featured_achievement=$4,featured_track=$5,division=$6,trailer_key=$7,preferences_updated_at=NOW() WHERE discord_user_id=$1''',member.id,settings['truckKey'],settings.get('countryCode'),settings.get('featuredAchievement'),settings.get('featuredTrack','real'),settings['division'],trailer)
                     prefs=await tachograph.appearance(connection,member.id)
                 else:
                     print(f'HUB PREFERENCE REJECTED: {member.id} {reason}',flush=True)
@@ -8305,7 +8311,8 @@ async def build_hub_career(member, settings=None):
 
 
 def validate_career_settings(member, profile, settings):
-    if settings.get('truckKey') not in tachograph.available_trucks(): return False,'Truck unavailable'
+    if not isinstance(settings.get('truckKey'),str) or settings.get('truckKey') not in tachograph.available_trucks(): return False,'Truck unavailable'
+    if 'trailerKey' in settings and (not isinstance(settings['trailerKey'], str) or settings['trailerKey'] not in trailer_catalog.available(settings['truckKey'])): return False,'Trailer unavailable for this truck'
     if settings.get('division') not in career_details.division_choices(member): return False,'Division role required'
     code=settings.get('countryCode')
     if code and code not in tachograph.countries(): return False,'Country unavailable'
@@ -8418,6 +8425,7 @@ async def make_tachograph(member, profile, side):
         master=provider_cards.master_record(profile,connections,role)
         master['country_code']=prefs.get('country_code')
         master['truck_key']=prefs.get('truck_key')
+        master['trailer_key']=prefs.get('trailer_key')
         from driver_number_integration import assigned_number
         master['driver_number']=assigned_number(member.id)
         if haulmp_public_claim is not None:
@@ -8501,9 +8509,10 @@ async def load_provider_card(member,source=None):
                 record=await provider_cards.source_record(conn,member.id,source,statuses)
                 if source=='haulmp' and statuses['haulmp']['status'] in {'Selected — review pending','Verified'}:
                     haulmp_public_claim=await provider_cards.haulmp_public_claim(conn,member.id)
-                prefs=await conn.fetchrow("SELECT country_code,truck_key FROM driver_card_preferences WHERE discord_user_id=$1",member.id)
+                prefs=await conn.fetchrow("SELECT country_code,truck_key,trailer_key FROM driver_card_preferences WHERE discord_user_id=$1",member.id)
                 record['country_code']=prefs['country_code'] if prefs else None
                 record['truck_key']=prefs['truck_key'] if prefs else None
+                record['trailer_key']=prefs.get('trailer_key') if prefs else None
                 if profile is not None:
                     master=provider_cards.master_record(profile,{},'')
                     # A HaulMP-only driver with no credited TB/Trucky
@@ -8768,7 +8777,7 @@ async def unlink_driver_autocomplete(interaction,current):
 
 @bot.hybrid_group(name="change", invoke_without_command=True, description="Change your driver card settings")
 async def card_change(ctx):
-    await ctx.reply("Use `!change country`, `!change truck`, `!change achievement` or `!change division` to update your driver card.", mention_author=False)
+    await ctx.reply("Use `!change country`, `!change truck`, `!change trailer`, `!change achievement` or `!change division` to update your driver card.", mention_author=False)
 
 
 @card_change.command(name='achievement', description='Choose an earned club honour for the front of your card')
@@ -8832,16 +8841,51 @@ async def change_truck(ctx, *, truck: str):
             if await fetch_driver_profile_stats(connection,ctx.author.id) is None:
                 await ctx.reply("Complete driver registration first.",mention_author=False)
                 return
-            await tachograph.appearance(connection,ctx.author.id)
-            await connection.execute("UPDATE driver_card_preferences SET truck_key=$2,preferences_updated_at=NOW() WHERE discord_user_id=$1",ctx.author.id,key)
-    await ctx.reply(f"Card truck saved: **{tachograph.available_trucks()[key]}**. Use !profile to view it.",mention_author=False)
+            prefs=await tachograph.appearance(connection,ctx.author.id)
+            trailer=trailer_catalog.chosen(key,prefs.get('trailer_key'))
+            await connection.execute("UPDATE driver_card_preferences SET truck_key=$2,trailer_key=$3,preferences_updated_at=NOW() WHERE discord_user_id=$1",ctx.author.id,key,trailer)
+    await ctx.reply(f"Card truck saved: **{tachograph.available_trucks()[key]}**. Trailer: **{trailer_catalog.label(key,trailer)}**. Use !profile to view it.",mention_author=False)
 
 
 @change_truck.autocomplete("truck")
 async def truck_autocomplete(interaction,current):
-    query=current.casefold().strip()
+    query=current.casefold().replace("×","x").strip()
     return [discord.app_commands.Choice(name=label,value=key)
             for key,label in tachograph.available_trucks().items()
+            if query in label.casefold().replace("×","x") or query in key.casefold()][:25]
+
+
+@card_change.command(name="trailer", description="Choose compatible trailer or oversize cargo for your driver card")
+async def change_trailer(ctx, *, trailer: str):
+    if ctx.guild is None or ctx.guild.id!=GUILD_ID or db_pool is None or getattr(ctx.author,'bot',False):
+        return
+    if ctx.interaction:
+        await ctx.defer(ephemeral=True)
+    async with db_pool.acquire() as connection:
+        async with connection.transaction():
+            if await fetch_driver_profile_stats(connection,ctx.author.id) is None:
+                await ctx.reply("Complete driver registration first.",mention_author=False)
+                return
+            prefs=await tachograph.appearance(connection,ctx.author.id)
+            truck=prefs['truck_key']
+            selected=trailer_catalog.resolve(truck,trailer)
+            if not selected:
+                options=trailer_catalog.available(truck)
+                await ctx.reply("Choose a compatible trailer for this truck: "+", ".join(f"`{key}` — {label}" for key,label in options.items())+".",mention_author=False)
+                return
+            await connection.execute("UPDATE driver_card_preferences SET trailer_key=$2,preferences_updated_at=NOW() WHERE discord_user_id=$1",ctx.author.id,selected)
+    await ctx.reply(f"Card trailer saved: **{trailer_catalog.label(truck,selected)}**. Use !profile to view it.",mention_author=False)
+
+
+@change_trailer.autocomplete("trailer")
+async def trailer_autocomplete(interaction,current):
+    if interaction.guild_id!=GUILD_ID or db_pool is None or getattr(interaction.user,'bot',False):
+        return []
+    async with db_pool.acquire() as connection:
+        truck=await connection.fetchval("SELECT truck_key FROM driver_card_preferences WHERE discord_user_id=$1",interaction.user.id)
+    query=current.casefold().strip()
+    return [discord.app_commands.Choice(name=label,value=key)
+            for key,label in trailer_catalog.available(truck).items()
             if query in label.casefold() or query in key.casefold()][:25]
 
 

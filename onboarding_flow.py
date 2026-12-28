@@ -214,6 +214,7 @@ def completion():
         'Use **View Back / View Front** to flip your card.\n\n'
         '🌍 **`/change country`** — choose your flag.\n'
         '🚛 **`/change truck`** — choose your fleet truck.\n'
+        '🚚 **`/change trailer`** — choose a compatible trailer or oversized load.\n'
         '📋 **`/myregistration`** — check linked accounts.\n\n'
         '**This private room closes in 30 seconds.**\nYour saved profile stays with you.', 'success')
 

@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS driver_card_preferences (
     country_code TEXT,
     assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE driver_card_preferences ADD COLUMN IF NOT EXISTS trailer_key TEXT NOT NULL DEFAULT 'auto';
 ALTER TABLE driver_card_preferences ADD COLUMN IF NOT EXISTS featured_achievement BIGINT;
 ALTER TABLE driver_card_preferences ADD COLUMN IF NOT EXISTS featured_track TEXT NOT NULL DEFAULT 'real';
 ALTER TABLE driver_card_preferences ADD COLUMN IF NOT EXISTS division TEXT;
@@ -88,6 +89,10 @@ TRUCK_LABELS = {
     "mercedes-actros-wrecker":"Mercedes-Benz Actros Wrecker",
     "kenworth-t680":"Kenworth T680 Next Generation",
     "peterbilt-389":"Peterbilt 389",
+    "scania-s-8x4-heavy-haul":"Scania S 8×4 Heavy Haul",
+    "man-tgx-8x4-heavy-haul":"MAN TGX 8×4 Heavy Haul",
+    "mercedes-actros-8x4-heavy-haul":"Mercedes-Benz Actros 8×4 Heavy Haul",
+    "daf-xf-8x4-heavy-haul":"DAF XF 8×4 Heavy Haul",
 }
 
 
@@ -97,7 +102,7 @@ def available_trucks():
 
 def resolve_truck(value):
     import re
-    normalise=lambda text: re.sub(r"[^a-z0-9]","",text.casefold())
+    normalise=lambda text: re.sub(r"[^a-z0-9]","",text.casefold().replace("×","x"))
     query=normalise(value)
     for key,label in available_trucks().items():
         if query in {normalise(key),normalise(label)}:
@@ -391,11 +396,14 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
                 with Image.open(BytesIO(archive.read(country["flag"]))) as flag:
                     image(flag.convert("RGBA"),(205,171,99,54))
         panel((37,245,321,640))
-        with Image.open(ART/"trucks"/f"{prefs['truck_key']}.webp") as source:
+        from trailer_catalog import chosen as chosen_trailer, scene_path, label as trailer_label
+        selected=chosen_trailer(prefs["truck_key"],prefs.get("trailer_key"))
+        source_path=scene_path(prefs["truck_key"],selected) if selected!="auto" else ART/"trucks"/f"{prefs['truck_key']}.webp"
+        with Image.open(source_path) as source:
             # The portrait masters include headroom and the complete vehicle.
             # Contain preserves every wheel and mirror across long and wide models.
             portrait = source.convert("RGBA")
-            if prefs["truck_key"] in {
+            if selected=="auto" and prefs["truck_key"] in {
                 "scania-s-r-next-gen", "daf-xf", "daf-xg-plus", "man-euro-6",
                 "mercedes-actros-mp5", "mercedes-actros-mp6", "renault-t", "volvo-fh6",
             }:
@@ -404,6 +412,8 @@ def render(name, profile, prefs, side="front", role="DRIVER"):
                 portrait = ImageOps.fit(portrait,(278,389),Image.Resampling.LANCZOS,
                                        centering=(.65,.5))
             image(portrait,(40,248,278,389))
+        if selected!="auto":
+            text(48,608,trailer_label(prefs["truck_key"], selected).upper(),13,CYAN,width=258)
         if driver_number:
             text(345,172,"DRIVER NO.",11,CYAN)
             metal(424,168,driver_number,20,width=160)

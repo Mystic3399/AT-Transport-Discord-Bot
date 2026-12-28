@@ -107,8 +107,8 @@ def test_legacy_all_eight_templates_and_26_vehicle_assets_are_available():
             img.verify()
     import hashlib
     scenes=list((art.ART/'scenes').glob('*.webp'))
-    assert len(scenes)==26
-    assert len({hashlib.sha256(f.read_bytes()).digest() for f in scenes})==26
+    assert len(scenes)==len(tachograph.truck_keys())
+    assert len({hashlib.sha256(f.read_bytes()).digest() for f in scenes})==len(scenes)
     # Exact model selection for every established truck key, across all card layouts.
     for key in tachograph.truck_keys():
         canvas=Image.new('RGB',(1584,993))

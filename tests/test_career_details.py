@@ -10,6 +10,7 @@ import pytest
 import career_details as c
 import career_ui
 import tachograph
+import trailer_catalog
 import website_company_bridge as bridge
 
 UK=ZoneInfo('Europe/London')
@@ -71,7 +72,7 @@ def test_signed_card_request_cannot_be_reused_for_another_driver(monkeypatch):
 def test_appearance_settings_cannot_claim_an_unearned_achievement_or_role():
  tree=ast.parse((Path(__file__).resolve().parents[1]/'bot.py').read_text())
  node=next(n for n in tree.body if getattr(n,'name',None)=='validate_career_settings')
- ns=dict(tachograph=tachograph,career_details=c)
+ ns=dict(tachograph=tachograph,career_details=c,trailer_catalog=trailer_catalog)
  exec(compile(ast.Module(body=[node],type_ignores=[]),'bot.py','exec'),ns)
  member=SimpleNamespace(roles=[SimpleNamespace(name='Driver')]);profile=dict(permanent_achievements=(40000,),race_permanent_achievements=())
  settings=dict(truckKey=tachograph.truck_keys()[0],division='Transport',featuredAchievement=40000,featuredTrack='real',countryCode='GB')
@@ -88,7 +89,7 @@ async def test_career_projection_serializes_real_records_and_preserves_automatic
  raw=[row('10000.75','2026-11-01T10:00:00+00:00',payload={'job_metadata':{'game':'ATS','origin':'Seattle','destination':'Spokane'}})]
  data=c.summarise(raw,datetime(2026,11,28,tzinfo=UK))
  fake_c=SimpleNamespace(fetch=AsyncMock(return_value={42:data}),division_choices=c.division_choices)
- ns=dict(career_details=fake_c,tachograph=tachograph,GUILD_ID=1,
+ ns=dict(career_details=fake_c,tachograph=tachograph,trailer_catalog=trailer_catalog,GUILD_ID=1,
   fetch_period_rankings=AsyncMock(return_value=[dict(discord_user_id=43,real_miles=20000),dict(discord_user_id=42,real_miles=10000)]),
   leaderboard_period_bounds=lambda period:(None,None),datetime=datetime,timezone=timezone,
   website_company_bridge=SimpleNamespace(cached_hub_link=lambda uid:dict(name='Mystic',url='https://at-transport-ltd.com/drivers-hub/profile/42')))
@@ -167,7 +168,7 @@ async def test_website_settings_persist_for_the_target_driver():
   def acquire(self):return connection
  async def appearance(*args):return prefs.copy()
  async def assemble(conn,member,profile,settings):return {'truckKey':settings['truck_key']}
- ns=dict(db_pool=Pool(),fetch_driver_profile_stats=AsyncMock(return_value={}),fetch_card_career_details=AsyncMock(return_value={}),tachograph=SimpleNamespace(appearance=appearance),validate_career_settings=lambda *a:(True,'Applied'),assemble_hub_career=assemble,datetime=datetime)
+ ns=dict(trailer_catalog=trailer_catalog,db_pool=Pool(),fetch_driver_profile_stats=AsyncMock(return_value={}),fetch_card_career_details=AsyncMock(return_value={}),tachograph=SimpleNamespace(appearance=appearance),validate_career_settings=lambda *a:(True,'Applied'),assemble_hub_career=assemble,datetime=datetime)
  exec(compile(ast.Module(body=[node],type_ignores=[]),'bot.py','exec'),ns)
  settings=dict(truckKey='volvo-fh6',countryCode='GB',division='Transport',revision='new-truck',changedAt='2026-11-28T14:00:00Z')
  updated=await ns['build_hub_career'](SimpleNamespace(id=42),settings)

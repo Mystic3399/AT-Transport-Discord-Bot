@@ -25,9 +25,10 @@ def render(data,avatar=None):
     d.rounded_rectangle((34,123,533,307),13,fill='#0b1b2c',outline='#8396a4',width=2)
     d.line((213,150,520,150),fill='#b8a27b',width=1)
     # The complete selected rig and its own roadway, rather than a cutout.
-    truck=art._vehicle(canvas,{'truck_key':data.get('truckKey')},(535,122,969,315))
+    record={'truck_key':data.get('truckKey'),'trailer_key':data.get('trailerKey')}
+    truck=art._vehicle(canvas,record,(535,122,969,315))
     d.rounded_rectangle((562,292,942,314),5,fill='#081421',outline='#8396a4',width=1)
-    text((563,293,941,314),truck,17,italic=True,colour=art.SILVER)
+    text((563,293,941,314),art._vehicle_caption(record,truck),17,italic=True,colour=art.SILVER)
     face=None
     if avatar:
         try:

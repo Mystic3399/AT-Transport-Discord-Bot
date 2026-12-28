@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageColor
 import tachograph
+import trailer_catalog
 from provider_premium_art import _public_haulmp, flag, STATUS
 from shared_driver_ranks import race_threshold
 
@@ -116,8 +117,10 @@ def _vehicle(img, record, box):
     """
     key=record.get("truck_key")
     trucks=tachograph.available_trucks()
-    if key not in trucks:
+    trailer=record.get("trailer_key")
+    if not isinstance(key,str) or key not in trucks:
         key="scania-s-r-next-gen"
+        trailer="auto"
         name="A&T FLEET ARTWORK"
     else:name=trucks[key]
     x,y,r,b=box
@@ -127,7 +130,7 @@ def _vehicle(img, record, box):
     w,h=r-x,b-y
     # Full-scene aspect crop trims sky/road rather than any vehicle width.
     # The smallest career panel is letterboxed to show the complete artwork.
-    with Image.open(ART/"scenes"/(key+".webp")) as f:
+    with Image.open(trailer_catalog.scene_path(key,trailer)) as f:
         photo=ImageOps.fit(f.convert("RGB"),(w-18,h-18),Image.Resampling.LANCZOS,centering=(.5,.53)) if w/h<2 else ImageOps.pad(f.convert("RGB"),(w-12,h-12),method=Image.Resampling.LANCZOS,color="#071421")
     d=ImageDraw.Draw(img)
     d.rounded_rectangle((x,y,r,b),18 if h>=350 else 9,fill="#081421",outline="#aebdc9",width=3)
@@ -137,6 +140,13 @@ def _vehicle(img, record, box):
     ImageDraw.Draw(mask).rounded_rectangle((0,0,photo.width-1,photo.height-1),12 if h>=350 else 5,fill=255)
     img.paste(photo,(x+(w-photo.width)//2,y+(h-photo.height)//2),mask)
     return name.upper()
+
+
+def _vehicle_caption(record,name):
+    key=record.get("truck_key")
+    if not isinstance(key,str) or key not in tachograph.available_trucks():
+        return trailer_catalog.caption("scania-s-r-next-gen","auto",name)
+    return trailer_catalog.caption(key,record.get("trailer_key"),name)
 
 
 def _driver(name,record):
@@ -188,7 +198,7 @@ def render_master(name,record):
     _text(img,(112,244,616,318),display,74,italic=True,align="left",metal=True,min_size=21)
     _text(img,(147,331,416,365),record.get("role") or "A&T DRIVER",30,italic=True,min_size=15)
     _country(img,record,(204,372,670,416),(130,376,195,413))
-    _text(img,(130,422,648,449),truck,27,italic=True,align="left",min_size=14)
+    _text(img,(130,422,648,449),_vehicle_caption(record,truck),27,italic=True,align="left",min_size=14)
     for i,(rank,race,colour) in enumerate(((record.get("real_rank"),False,BLUE),(record.get("race_rank"),True,GOLD))):
         x=(142,404)[i]
         _rank_art(img,(x,452,x+199,648),rank,race)
@@ -223,7 +233,7 @@ def render_source(name,source,record):
         _text(img,(990,269,1535,337),display,67,metal=True,italic=True,min_size=22)
         _text(img,(1100,350,1419,382),role,31,italic=True,dark_ink=True,min_size=14)
         _country(img,record,(1217,407,1514,452),(1135,404,1210,452))
-        _text(img,(1041,461,1515,491),truck,30,italic=True,min_size=15)
+        _text(img,(1041,461,1515,491),_vehicle_caption(record,truck),30,italic=True,min_size=15)
         _rank_art(img,(1045,557,1277,750),record.get("real_rank"))
         _rank_art(img,(1281,557,1515,750),record.get("race_rank"),True)
         _text(img,(359,767,674,845),_num(data.get("real") if data else None),104,metal=True,italic=True,numbers=True)
@@ -235,7 +245,7 @@ def render_source(name,source,record):
         _text(img,(107,246,676,309),display,69,metal=True,italic=True,align="left",min_size=22)
         _text(img,(135,315,445,352),role,31,italic=True,min_size=14)
         _country(img,record,(209,362,667,407),(125,365,200,402))
-        _text(img,(120,410,650,437),truck,29,italic=True,align="left",min_size=15)
+        _text(img,(120,410,650,437),_vehicle_caption(record,truck),29,italic=True,align="left",min_size=15)
         _rank_art(img,(125,443,315,615),record.get("real_rank"))
         _rank_art(img,(348,443,536,615),record.get("race_rank"),True)
         _text(img,(186,711,510,784),_num(data.get("real") if data else None),104,metal=True,italic=True,numbers=True)
@@ -248,7 +258,7 @@ def render_source(name,source,record):
         _text(img,(1171,207,1532,259),display,56,metal=True,italic=True,min_size=18)
         _text(img,(1222,270,1500,308),role,27,italic=True,min_size=14)
         _country(img,record,(1207,313,1539,366),(1110,320,1201,359))
-        _text(img,(1134,378,1515,415),truck,28,italic=True,min_size=13)
+        _text(img,(1134,378,1515,415),_vehicle_caption(record,truck),28,italic=True,min_size=13)
         report=_public_haulmp(record)
         _text(img,(1128,631,1469,728),_num(report[0]) if report else "UNAVAILABLE",104,colour=GOLD,metal=True,italic=True,min_size=20,numbers=True)
         _text(img,(1150,742,1445,788),("PUBLIC REPORTED TOTAL"+(" • STALE" if report[1] else "")) if report else "PUBLIC REPORT UNAVAILABLE",25,italic=True,min_size=14)
