@@ -1193,8 +1193,8 @@ async def handle_onboarding_getnumber(message,number_source):
     if not await accepted_application_onboarding.accepted_member_or_bridge(member):
         await message.reply(accepted_application_onboarding.guidance(),mention_author=False);return True
     view=await registration.state(db_pool,member.id)
-    if not onboarding_sequence.can_reserve_number(view):
-        await message.reply("Complete each optional platform choice and verify at least one source first.",mention_author=False);return True
+    if not onboarding_sequence.can_request_number(view):
+        await message.reply("Verify Steam, complete every selected platform choice and connect at least one tracking account first.",mention_author=False);return True
     try:
         existing=number_source.get_number(message.guild.id,member.id)
         if member.id==message.guild.owner_id and existing is None:
@@ -1204,7 +1204,9 @@ async def handle_onboarding_getnumber(message,number_source):
             await message.reply("No number could be reserved. Accounts and roles unchanged.",mention_author=False);return True
     except Exception:
         await message.reply("Driver number service unavailable. Accounts and roles unchanged.",mention_author=False);return True
-    await message.reply(f"Driver number {number:03d} reserved. No role granted. Use !finishlinking when ready.",mention_author=False)
+    next_action=("Use !finishlinking when ready." if onboarding_sequence.eligible_provider(view) or view.get('staff_step5_approved')
+                 else "Ask authorised A&T recruitment staff to approve Step 5 with !skipnumber in this room, then use !finishlinking. Mileage verification is separate.")
+    await message.reply(f"Driver number {number:03d} reserved. No role granted. {next_action}",mention_author=False)
     await refresh_unified_registration(member.id);return True
 
 

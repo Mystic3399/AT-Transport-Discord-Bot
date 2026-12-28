@@ -174,10 +174,12 @@ def sequence_instruction(view):
             details+=f"**Existing driver number {view['assigned_driver_number']:03d} retained.** No need to run `$getnumber` again.\n\n"
             details+='Complete the remaining tracking-account checks, or ask authorised A&T recruitment staff to approve Step 5 in this room using `!skipnumber`. Your existing number does not need to be reissued.'
             return panel('🔗 STEP 5 OF 6 • Complete account checks',details)
-        if onboarding_sequence.can_reserve_number(view):
-            details+='Your verified source is ready. Copy this command to reserve your unique driver number:\n```\n$getnumber\n```\n No Driver role is granted yet.'
+        if onboarding_sequence.can_request_number(view):
+            details+='Your connected accounts are ready for number reservation. Copy this command to reserve your unique driver number:\n```\n$getnumber\n```\nNo Driver role is granted yet.'
+            if not onboarding_sequence.eligible_provider(view):
+                details+='\nAfter reservation, authorised A&T recruitment staff must approve Step 5 before you can finish linking. Mileage verification is separate.'
         else:
-            details+='At least one independently verified provider is needed before reserving a driver number. Membership-only checks do not qualify until a tracking account is securely connected. You can add a source via `!providers` without disconnecting existing accounts.'
+            details+='Verify Steam, complete every selected platform choice and connect at least one tracking account first. You can add a source via `!providers` without disconnecting existing accounts.'
         return panel('🔢 STEP 5 OF 6 • Reserve driver number (required)',details)
     details+=f"**Assigned driver number:** {view['assigned_driver_number']:03d} • retained automatically. No `$getnumber` needed.\n\n"
     if view.get('staff_step5_approved'):
@@ -229,7 +231,7 @@ async def advance(pool,channel,user_id,view,controls=None):
     await send_recruitment_banner_once(pool,channel,user_id)
     step=stage(view)
     seq=view.get('onboarding_sequence')
-    phase=(20 if step==0 else 25 if step==5 and onboarding_sequence.can_reserve_number(view) else step+10) if seq else step
+    phase=(20 if step==0 else 27 if step==5 and onboarding_sequence.assigned_number(view.get('assigned_driver_number')) else 26 if step==5 and onboarding_sequence.can_request_number(view) else step+10) if seq else step
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute('INSERT INTO driver_onboarding_flow(discord_user_id,channel_id) VALUES($1,$2) ON CONFLICT DO NOTHING',user_id,channel.id)
@@ -251,7 +253,7 @@ async def advance(pool,channel,user_id,view,controls=None):
                     await send(channel,panel('✅ STEAM VERIFIED',
                         '**Your Steam sign-in worked.**\nYou can now link your tracking account below.', 'success'))
                 kwargs={}
-                if seq and step in range(1,7) and not (step==5 and not onboarding_sequence.can_reserve_number(view)):
+                if seq and step in range(1,7) and not (step==5 and (not onboarding_sequence.can_request_number(view) or onboarding_sequence.assigned_number(view.get('assigned_driver_number')))):
                     kwargs['visual']=('steam','trucksbook','trucky','haulmp','getnumber','finishlinking')[step-1]
                 if controls is not None:
                     ui=controls(user_id,channel.id,view)

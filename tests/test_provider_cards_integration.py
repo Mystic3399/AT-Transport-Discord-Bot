@@ -99,9 +99,16 @@ async def test_number_reserve_and_repeat_no_roles():
         get_verification_by_channel=AsyncMock(return_value={'discord_user_id':42}),refresh_unified_registration=AsyncMock()))
     book=Book()
     with patch.object(seq,'enabled',lambda:True),patch.object(registration,'enabled',lambda:True),patch.object(registration,'state',AsyncMock(return_value=view(False))) as state,patch.object(acceptance,'accepted_member_or_bridge',AsyncMock(return_value=True)):
+        state.return_value=dict(view(False),steam_status='Pending')
         assert await handler(msg,book);assert book.assignments==0
+        state.return_value=view(False)
+        assert await handler(msg,book);assert book.assignments==1
+        assert '!skipnumber' in msg.reply.await_args.args[0]
+        assert await handler(msg,book);assert book.assignments==1
         state.return_value=view()
-        assert await handler(msg,book);assert await handler(msg,book);assert book.assignments==1
+        assert await handler(msg,book);assert book.assignments==1
+        assert '!finishlinking' in msg.reply.await_args.args[0]
+        assert '!skipnumber' not in msg.reply.await_args.args[0]
     member.add_roles.assert_not_called();member.remove_roles.assert_not_called()
 
 @pytest.mark.asyncio

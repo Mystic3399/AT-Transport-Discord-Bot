@@ -355,3 +355,22 @@ async def test_existing_haulmp_only_driver_can_finish_staff_approved_onboarding_
         assert completion.args[1:]==(42,10,True)
         assert {"unified_provider_claims","driver_haulmp_staff_review","processed_jobs"}.isdisjoint(
             {q.split()[1] for q in (c.args[0] for c in db.execute.await_args_list)})
+
+
+def test_new_applicant_reservation_is_not_staff_confirmation_or_mileage_verification():
+    pending=dict(view(tb='Linked',trucky='Linked',haulmp=True),selected_sources=seq.ORDER)
+    assert seq.can_request_number(pending)
+    assert not seq.can_reserve_number(pending)
+    assert not seq.can_confirm(pending)
+    assert '$getnumber' in flow.instruction(pending).description
+    assert 'staff must approve Step 5' in flow.instruction(pending).description
+    numbered=dict(pending,assigned_driver_number=17)
+    assert seq.stage(numbered)==5 and not seq.can_confirm(numbered)
+    assert '!skipnumber' in flow.instruction(numbered).description
+    assert seq.can_confirm(dict(numbered,staff_step5_approved=True))
+    assert not seq.eligible_provider(numbered)
+    assert not seq.can_request_number(dict(pending,steam_status='Pending'))
+    assert not seq.can_request_number(dict(pending,selected_sources=None))
+    assert not seq.can_request_number(dict(pending,selected_sources=()))
+    assert not seq.can_request_number(dict(view(tb='Linked'),selected_sources=('trucksbook','trucky')))
+    assert not seq.can_request_number(dict(view(skipped=seq.ORDER),selected_sources=seq.ORDER))

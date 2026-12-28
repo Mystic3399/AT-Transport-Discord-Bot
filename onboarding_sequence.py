@@ -90,6 +90,16 @@ def can_reserve_number(view):
     selected=selected_order(view)
     return view.get('steam_status')=='Verified' and selected is not None and all(resolved(view,p) for p in selected) and eligible_provider(view)
 
+def can_request_number(view):
+    # Reserving a unique number is not an ownership proof or role handoff.
+    # A connected applicant can reserve before staff review, but completion
+    # still requires independently verified ownership OR a valid staff receipt.
+    selected=selected_order(view)
+    return (can_reserve_number(view) or
+            (view.get('steam_status')=='Verified' and selected is not None
+             and all(resolved(view,p) for p in selected)
+             and any(linked(view,p) for p in selected)))
+
 def staff_step5_eligible(view):
     selected=selected_order(view)
     return (assigned_number(view.get('assigned_driver_number'))
