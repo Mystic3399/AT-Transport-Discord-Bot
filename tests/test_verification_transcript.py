@@ -60,3 +60,26 @@ async def test_archive_success_idempotency_and_fail_closed():
     allowed.add(2)
     assert not await t.archive(db,source,42,99,{1},'Completed')
     dest.send.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_receipt_images_participants_replies_and_unsafe_attachments():
+    from io import BytesIO
+    from PIL import Image
+    out=BytesIO();Image.new('RGB',(100,60),'navy').save(out,'PNG')
+    good=NS(id=101,filename='recruitment.png',content_type='image/png',size=len(out.getvalue()),read=AsyncMock(return_value=out.getvalue()))
+    invalid=NS(id=102,filename='untrusted.svg',content_type='image/svg+xml',size=50,read=AsyncMock(return_value=b'<svg>'))
+    fake=NS(id=103,filename='fake.png',content_type='image/png',size=20,read=AsyncMock(return_value=b'<script>evil</script>'))
+    owner=NS(id=41,display_name='[001] Owner',name='owner',bot=False)
+    applicant=NS(id=42,display_name='[028] Driver',name='driver',bot=False)
+    first=NS(id=201,author=applicant,content='**Hello**',embeds=[],attachments=[good,invalid,fake],created_at=None)
+    second=NS(id=202,author=owner,content='Welcome',embeds=[],reference=NS(message_id=201),created_at=None)
+    third=NS(id=203,author=applicant,content='!finishlinking',embeds=[],created_at=None)
+    messages=[first,second,third]
+    images,total=await t.capture_images(messages)
+    assert total==3 and list(images)==[101]
+    invalid.read.assert_not_called()
+    assert t.participant_counts(messages)[0][-1]==2
+    page=t.render('verify-driver',42,'Completed',messages,{'Driver number':'028'},images).decode()
+    for text in ('VERIFY ROOM RECEIPT','Full room conversation','3 messages','2 participants','1 image previews saved / 3 attachments','[028] Driver','<strong>Hello</strong>','data:image/jpeg;base64,','href="#m-201"','untrusted.svg (not copied)','fake.png (not copied)'):
+        assert text in page
+    assert '<script>evil</script>' not in page

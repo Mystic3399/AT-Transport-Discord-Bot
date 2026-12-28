@@ -1208,9 +1208,20 @@ async def handle_onboarding_getnumber(message,number_source):
             await message.reply("No number could be reserved. Accounts and roles unchanged.",mention_author=False);return True
     except Exception:
         await message.reply("Driver number service unavailable. Accounts and roles unchanged.",mention_author=False);return True
+    # Use the existing allocator's nickname formatter. Reapplying is
+    # idempotent; the stored number—not a nickname claim—is authoritative.
+    # Never change the guild owner's nickname through onboarding.
+    renamed=False
+    if member.id!=message.guild.owner_id:
+        try:
+            renamed=await number_source.apply_nickname(member,number)
+        except Exception as error:
+            print(f"ONBOARDING NICKNAME UPDATE FAILED: {type(error).__name__}",flush=True)
+    nickname_status=("Nickname updated." if renamed else "Number retained; owner nickname unchanged." if member.id==message.guild.owner_id
+                     else "Nickname could not be updated. Ask Management to check the bot's Manage Nicknames permission and role order; retry $getnumber to reapply.")
     next_action=("Use !finishlinking when ready." if onboarding_sequence.eligible_provider(view) or view.get('staff_step5_approved')
                  else "Ask authorised A&T recruitment staff to approve Step 5 with !skipnumber in this room, then use !finishlinking. Mileage verification is separate.")
-    await message.reply(f"Driver number {number:03d} reserved. No role granted. {next_action}",mention_author=False)
+    await message.reply(f"Driver number {number:03d} reserved. {nickname_status} No role granted. {next_action}",mention_author=False)
     await refresh_unified_registration(member.id);return True
 
 

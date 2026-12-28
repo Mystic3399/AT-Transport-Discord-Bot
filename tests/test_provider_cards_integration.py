@@ -89,6 +89,7 @@ async def test_number_reserve_and_repeat_no_roles():
     class Book:
         number=None
         assignments=0
+        apply_nickname=AsyncMock(return_value=True)
         def get_number(self,*args):return self.number
         def get_owner(self,guild,no):return 42 if no==self.number else None
         def assign_number(self,*args):self.number=17;self.assignments+=1;return 17
@@ -104,11 +105,20 @@ async def test_number_reserve_and_repeat_no_roles():
         state.return_value=view(False)
         assert await handler(msg,book);assert book.assignments==1
         assert '!skipnumber' in msg.reply.await_args.args[0]
+        assert 'Nickname updated' in msg.reply.await_args.args[0]
+        book.apply_nickname.assert_awaited_once_with(member,17)
         assert await handler(msg,book);assert book.assignments==1
         state.return_value=view()
         assert await handler(msg,book);assert book.assignments==1
         assert '!finishlinking' in msg.reply.await_args.args[0]
         assert '!skipnumber' not in msg.reply.await_args.args[0]
+        assert book.apply_nickname.await_count==3
+        book.apply_nickname.return_value=False
+        assert await handler(msg,book);assert book.assignments==1
+        assert 'Nickname could not be updated' in msg.reply.await_args.args[0]
+        guild.owner_id=member.id
+        assert await handler(msg,book);assert book.apply_nickname.await_count==4
+        assert 'owner nickname unchanged' in msg.reply.await_args.args[0]
     member.add_roles.assert_not_called();member.remove_roles.assert_not_called()
 
 @pytest.mark.asyncio
