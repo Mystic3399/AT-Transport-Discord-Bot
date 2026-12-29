@@ -126,13 +126,13 @@ def stage(view):
     return 3
 
 
-def account_status_panel(view,haulmp_handle=None):
+def account_status_panel(view,haulmp_handle=None,*,include_identifiers=True):
     """Compact, readable private onboarding status; linking is not mileage approval."""
     embed=panel("📋 YOUR A&T CONNECTIONS","Your accounts and driver number update automatically. Follow the current numbered step.")
     steam=view.get('steam_status')
     if steam=='Verified':
         steam_name='✅ Steam — Connected'
-        steam_value=f"[Confirmed Steam account](https://steamcommunity.com/profiles/{view['steam_id64']})" if view.get('steam_id64') else "Steam sign-in confirmed"
+        steam_value=f"[Confirmed Steam account](https://steamcommunity.com/profiles/{view['steam_id64']})" if include_identifiers and view.get('steam_id64') else "Steam sign-in confirmed"
     elif steam=='Pending':
         steam_name='⏳ Steam — Awaiting sign-in';steam_value="Return here after signing in."
     else:
@@ -146,8 +146,8 @@ def account_status_panel(view,haulmp_handle=None):
         status=account.get('status','Not Linked')
         if status in ('Linked','Verified'):
             marker='✅ Connected'
-            value=discord.utils.escape_markdown(account.get('display_name') or 'Linked account')[:150]
-            if account.get('account_id'):value+=f" • ID `{account['account_id']}`"
+            value=discord.utils.escape_markdown(account.get('display_name') or 'Linked account')[:150] if include_identifiers else 'Account connected.'
+            if include_identifiers and account.get('account_id'):value+=f" • ID `{account['account_id']}`"
         elif status=='Pending':
             marker='⏳ Pending';value='Account link awaiting confirmation.'
         elif skipped(provider):
@@ -158,7 +158,7 @@ def account_status_panel(view,haulmp_handle=None):
         embed.add_field(name=f"{icon} {label} — {display}",value=value,inline=False)
     if view.get('haulmp_requested'):
         marker='✅ Linked' if not view.get('haulmp_verified') else '✅ Verified'
-        handle=discord.utils.escape_markdown(str(haulmp_handle))[:80] if haulmp_handle else None
+        handle=discord.utils.escape_markdown(str(haulmp_handle))[:80] if include_identifiers and haulmp_handle else None
         value=(f"**{handle}** • " if handle else '')+('A&T membership confirmed' if not view.get('haulmp_verified') else 'A&T membership and identity confirmed')
     elif skipped('haulmp'):
         marker='⏭ Skipped';value='Platform not selected.'
@@ -175,6 +175,46 @@ def account_status_panel(view,haulmp_handle=None):
     else:
         embed.add_field(name="⚪ Driver number — Awaiting assignment",value="Follow Step 5 when prompted.",inline=False)
     embed.set_footer(text="Account connection and verified mileage eligibility are checked separately.")
+    return embed
+
+
+def registration_summary_panel(view,*,member_name=None,active_driver=False,staff=False,haulmp_handle=None):
+    """Same platform panel for self and staff. Staff sees connection status only."""
+    embed=account_status_panel(view,haulmp_handle=haulmp_handle if not staff else None,
+                               include_identifiers=not staff)
+    embed.set_author(name="A&T TRANSPORT LTD • REGISTRATION")
+    if staff:
+        name=discord.utils.escape_markdown(str(member_name or "A&T member"))[:100]
+        embed.title=f"📋 A&T REGISTRATION • {name}"
+        embed.description="Private staff view • Connection status only."
+    else:
+        embed.title="📋 YOUR A&T REGISTRATION"
+        embed.description="Your current linked accounts and assigned driver number."
+    if active_driver:
+        access="✅ A&T driver access active"
+        guidance="Current A&T driver." if staff else "You can add accounts via **/register**."
+    elif view.get('onboarding_sequence') and onboarding_sequence.can_confirm(view):
+        access="⏳ Ready to finish linking"
+        guidance="Driver role not yet granted." if staff else "Use **!finishlinking** in your private room."
+    elif view.get('ready'):
+        access="⏳ Registration recorded"
+        guidance="Driver role not yet granted."
+    else:
+        access="⏳ Registration incomplete"
+        guidance="Onboarding not completed." if staff else "Use **/register** to continue your private setup."
+    # Replace onboarding-specific numbered instructions on the overview.
+    if staff or active_driver:
+        for index,field in enumerate(embed.fields):
+            if field.name.startswith("⚪ Steam"):
+                embed.set_field_at(index,name=field.name,value="Steam not connected.",inline=False)
+            elif field.name.startswith("⏳ Steam"):
+                embed.set_field_at(index,name=field.name,value="Steam sign-in pending.",inline=False)
+            elif field.name.startswith("✅ Driver number"):
+                embed.set_field_at(index,name=field.name,value=f"**{view['assigned_driver_number']:03d}** • Assigned to driver." if staff else f"**{view['assigned_driver_number']:03d}** • Given to you.",inline=False)
+            elif field.name.startswith("⚪ Driver number"):
+                embed.set_field_at(index,name=field.name,value="Not assigned.",inline=False)
+    embed.add_field(name=access,value=guidance,inline=False)
+    embed.set_footer(text="Connection status does not grant verified mileage credit. Read only.")
     return embed
 
 

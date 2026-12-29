@@ -10841,51 +10841,106 @@ async def verification_status_overview(ctx, page: int = 1):
     await ctx.reply(embed=embed, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
 
+async def registration_summary_for(member, *, staff=False):
+    """Read only the member's current registration, not telemetry or credentials."""
+    import unified_registration_workflow_v2 as registration
+    from driver_number_roles import DRIVER_ROLE_ID
+    view=await registration.state(db_pool,member.id)
+    handle=None
+    if not staff and view.get('haulmp_requested'):
+        async with db_pool.acquire() as conn:
+            claim=await provider_cards.haulmp_public_claim(conn,member.id)
+        if claim is not None:handle=claim[1]
+    active=(member.id==member.guild.owner_id or DRIVER_ROLE_ID in {r.id for r in member.roles})
+    return onboarding_flow.registration_summary_panel(
+        view,member_name=member.display_name if staff else None,
+        active_driver=active,staff=staff,haulmp_handle=handle)
+
+
+async def private_registration_response(ctx, *, message=None, embed=None):
+    """Self lookup may also be delivered in DM; never post private data publicly."""
+    kwargs={"allowed_mentions":discord.AllowedMentions.none()}
+    if embed is not None:kwargs["embed"]=embed
+    if message is not None:kwargs["content"]=message
+    if ctx.interaction is not None:
+        await ctx.reply(ephemeral=True,mention_author=False,**kwargs)
+        return
+    try:
+        await ctx.author.send(**kwargs)
+    except discord.HTTPException:
+        await ctx.reply("Please enable DMs or use the /myregistration slash command for a private response.",mention_author=False)
+        return
+    try:
+        await ctx.message.add_reaction("📩")
+    except discord.HTTPException:
+        pass
+
+
+@bot.hybrid_command(name="registration", description="Recruitment staff: privately check a member's linked platforms")
+async def staff_registration(ctx, member: discord.Member):
+    """Current owner, GM and recruitment staff only; no public or historical lookup."""
+    import unified_registration_workflow_v2 as registration
+    from driver_number_roles import DRIVER_ROLE_ID, JOINING_ROLE_ID
+    if ctx.guild is None or ctx.guild.id!=GUILD_ID or ctx.author.bot:
+        return
+    if ctx.interaction is None:
+        await ctx.reply("Use /registration for a private staff response.",mention_author=False)
+        return
+    async def respond(message=None,embed=None):
+        await private_registration_response(ctx,message=message,embed=embed)
+    def allowed(actor):
+        return (actor.guild.id==GUILD_ID and not actor.bot
+                and not welcome_access_system.is_restricted(actor)
+                and bool(tachograph.STAFF_NUMBER_REUSE_TITLES.intersection(tachograph.company_titles(actor,GUILD_ID))))
+    denied="Only the A&T Owner, General Manager, Recruitment Manager and Recruitment Team can check another member's registration."
+    try:
+        await ctx.interaction.response.defer(ephemeral=True,thinking=True)
+        actor=await ctx.guild.fetch_member(ctx.author.id)
+        if not allowed(actor):
+            await respond(denied);return
+        if getattr(getattr(member,"guild",None),"id",None)!=GUILD_ID:
+            await respond("Select a current A&T member.");return
+        target=await ctx.guild.fetch_member(member.id)
+        if (target.bot or welcome_access_system.is_restricted(target)
+                or not ({DRIVER_ROLE_ID,JOINING_ROLE_ID}&{r.id for r in target.roles}
+                        or target.id==ctx.guild.owner_id)):
+            await respond("Select a current A&T driver or recruitment applicant.");return
+        if db_pool is None or not registration.enabled():
+            await respond("Registration status is temporarily unavailable.");return
+        embed=await registration_summary_for(target,staff=True)
+        actor=await ctx.guild.fetch_member(ctx.author.id)
+        target=await ctx.guild.fetch_member(member.id)
+        if not allowed(actor):
+            await respond(denied);return
+        if (target.bot or welcome_access_system.is_restricted(target)
+                or not ({DRIVER_ROLE_ID,JOINING_ROLE_ID}&{r.id for r in target.roles}
+                        or target.id==ctx.guild.owner_id)):
+            await respond("This member is no longer eligible for a staff registration lookup.");return
+    except Exception as error:
+        print(f"STAFF REGISTRATION LOOKUP FAILED: {type(error).__name__}",flush=True)
+        await respond("Registration status is temporarily unavailable.");return
+    await respond(embed=embed)
+
+
 @bot.hybrid_command(name="myregistration", description="Privately view your A&T driver account registration status")
 async def myregistration(ctx):
-    if ctx.guild is None or ctx.guild.id != GUILD_ID:
+    if ctx.guild is None or ctx.guild.id != GUILD_ID or ctx.author.bot:
         return
-    async def respond(message):
-        if ctx.interaction is not None:
-            await ctx.reply(message, ephemeral=True, mention_author=False)
-        else:
-            try:
-                await ctx.author.send(message)
-                await ctx.message.add_reaction("📩")
-            except discord.Forbidden:
-                await ctx.reply("Please enable DMs or use the /myregistration slash command for a private response.", mention_author=False)
+    async def respond(message=None,embed=None):
+        await private_registration_response(ctx,message=message,embed=embed)
     if db_pool is None:
         await respond("The driver database is temporarily unavailable. Please try again shortly.")
         return
     import unified_registration_workflow_v2 as registration
     if registration.enabled():
-        view = await registration.state(db_pool, ctx.author.id)
-        lines = ["A&T Driver Registration", "Steam: " + view["steam_status"]]
-        for name, account in view["accounts"].items():
-            label = name.title() + ": " + account["status"]
-            if account.get("account_id"):
-                label += " (ID " + str(account["account_id"]) + ")"
-            lines.append(label)
-        if view.get('onboarding_sequence'):
-            import onboarding_sequence as sequence
-            lines.append("HaulMP: "+("Verified" if view.get('haulmp_verified') else "A&T member confirmed" if view.get('haulmp_requested') else "Not linked"))
-            if view.get('haulmp_requested') and not view.get('haulmp_verified'):
-                lines.extend(provider_cards.haulmp_reporting_summary())
-            if 'selected_sources' in view:
-                selection=view.get('selected_sources')
-                lines.append("Selected platforms: "+("Choose via !providers" if selection is None else ", ".join(selection) or "None"))
-            if sequence.assigned_number(view.get('assigned_driver_number')):
-                lines.append(f"Driver number {view['assigned_driver_number']:03d} assigned; no $getnumber needed.")
-            from driver_number_roles import DRIVER_ROLE_ID
-            if ctx.author.id==ctx.guild.owner_id or DRIVER_ROLE_ID in {r.id for r in ctx.author.roles}:
-                lines.append("Current A&T access: active. You can add accounts via /register.")
-            elif sequence.can_confirm(view):
-                lines.append("Ready for !finishlinking in your private room; Driver role not yet granted.")
-            else:
-                lines.append("Use /register to continue your private setup.")
-        else:
-            lines.append("Registration complete" if view["ready"] else "Use /register to continue")
-        await respond("\n".join(lines))
+        try:
+            if ctx.interaction is not None:
+                await ctx.interaction.response.defer(ephemeral=True,thinking=True)
+            embed=await registration_summary_for(ctx.author)
+        except Exception as error:
+            print(f"MYREGISTRATION: account lookup failed {type(error).__name__}",flush=True)
+            await respond("Account status is temporarily unavailable. Please try again.");return
+        await respond(embed=embed)
         return
     try:
         async with db_pool.acquire() as conn:
