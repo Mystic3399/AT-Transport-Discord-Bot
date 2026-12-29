@@ -269,15 +269,20 @@ async def failure(pool,channel,user_id,reason,event_key):
         'expired':'Your sign-in link has expired or was already used.',
         'cancelled':'Steam sign-in was cancelled. Your account was not changed.',
         'unavailable':'Steam is temporarily unavailable. Please try again shortly.',
-        'failed':'The Steam sign-in could not be verified, or that Steam account is already connected elsewhere.'}
+        'failed':'The Steam sign-in could not be verified. Please check you are using your own Steam account.',
+        'account_conflict':'This Steam account is already linked to another A&T driver. No identity was transferred. Ask Management to check the existing link before trying again.',
+        'identity_change':'A different Steam identity is already recorded. No account was changed. Ask Management to review the link before retrying.',
+        'registration_unavailable':'Your registration is no longer active. Ask Recruitment to confirm your registration in this room.',
+        'assertion_rejected':'Steam did not confirm your sign-in. Request a fresh sign-in link and use your own account.'}
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute('INSERT INTO driver_onboarding_flow(discord_user_id,channel_id) VALUES($1,$2) ON CONFLICT DO NOTHING',user_id,channel.id)
             old=await conn.fetchval('SELECT last_failure_key FROM driver_onboarding_flow WHERE discord_user_id=$1 AND channel_id=$2 FOR UPDATE',user_id,channel.id)
             if old==event_key: return
             await send(channel,panel('⚠️ STEAM NOT CONNECTED • Try again',
-                explanations.get(reason,explanations['failed'])+'\n\n'
-                '**Return to this room and type:**\n```\n!linksteam\n```\n'
-                'Use the new link and sign in to your own Steam account.\n'
-                'Still stuck? Ask Management in this room.','error'))
+                explanations.get(reason,explanations['failed'])+'\n\n'+
+                ('**Contact Management in this room before retrying.**' if reason in ('account_conflict','identity_change','registration_unavailable') else
+                 '**Return to this room and type:**\n```\n!linksteam\n```\n'
+                 'Use the new link and sign in to your own Steam account.\n'
+                 'Still stuck? Ask Management in this room.'),'error'))
             await conn.execute('UPDATE driver_onboarding_flow SET last_failure_key=$3 WHERE discord_user_id=$1 AND channel_id=$2',user_id,channel.id,event_key)

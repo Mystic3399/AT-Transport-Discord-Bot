@@ -22,6 +22,36 @@ ON_STEAM_VERIFIED_KEY = web.AppKey("on_steam_verified", object)
 ON_STEAM_FAILED_KEY = web.AppKey("on_steam_failed", object)
 
 
+def failure_category(error):
+    """Stable, non-sensitive support reason; never emit raw callback or SQL data."""
+    if isinstance(error,asyncpg.UniqueViolationError):
+        return "account_conflict"
+    return {
+        "Steam account already linked to another Discord user":"account_conflict",
+        "Steam account change requires exception review":"identity_change",
+        "Steam identity changed during verification":"identity_change",
+        "Steam authentication state already used":"expired",
+        "Steam authentication state expired":"expired",
+        "Steam OpenID response was already used":"expired",
+        "Unknown Steam authentication state":"expired",
+        "Registration is cancelled or unavailable; run /register":"registration_unavailable",
+        "Registration is unavailable; contact management":"registration_unavailable",
+        "Steam authentication endpoint unavailable":"unavailable",
+        "Steam rejected OpenID assertion":"assertion_rejected",
+    }.get(str(error),"failed")
+
+
+FAILURE_TEXT={
+    "account_conflict":"This Steam account is already connected to another A&T driver. Ask Management to check the existing account link. No account was transferred.",
+    "identity_change":"A different Steam identity is already recorded. Ask Management to review the existing link; no account was changed.",
+    "expired":"This Steam sign-in was already used or expired. Return to Discord and request a new !linksteam link.",
+    "registration_unavailable":"Your registration is not active. Return to your private ticket and ask Recruitment to confirm it.",
+    "unavailable":"Steam verification is temporarily unavailable. Return to Discord and retry shortly.",
+    "assertion_rejected":"Steam did not confirm the sign-in. Return to Discord, request a fresh !linksteam link and sign in to your own Steam account.",
+    "failed":"Steam sign-in could not be verified. Return to Discord and ask Recruitment for help.",
+}
+
+
 async def callback(request):
     # Isolated staging acceptance is read-only for driver registration.
     import unified_registration_workflow_v2 as registration
@@ -47,6 +77,9 @@ async def callback(request):
             FROM unified_steam_auth_states WHERE state_hash=$1
         """, state_hash)
     async def report_failure(reason):
+        # Only bounded reason labels; never record Steam IDs, state, query,
+        # nonce, signatures or credentials in Railway logs.
+        print(f"STEAM CALLBACK RESULT: reason={reason}",flush=True)
         notify=request.app.get(ON_STEAM_FAILED_KEY)
         if record is not None and notify is not None:
             try:
@@ -81,9 +114,11 @@ async def callback(request):
             pool, record["discord_user_id"], steam_id, state_hash,
             values.get("openid.response_nonce", "")
         )
-    except (ValueError, asyncpg.UniqueViolationError):
-        await report_failure("failed")
-        raise web.HTTPBadRequest(text="Steam verification failed or account already linked")
+    except (ValueError, asyncpg.UniqueViolationError) as error:
+        reason=failure_category(error)
+        await report_failure(reason)
+        response=web.HTTPServiceUnavailable if reason=='unavailable' else web.HTTPBadRequest
+        raise response(text=FAILURE_TEXT[reason],headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
     except (aiohttp.ClientError, asyncio.TimeoutError):
         await report_failure("unavailable")
         raise web.HTTPServiceUnavailable(text='Steam is temporarily unavailable; retry this sign-in')
@@ -104,6 +139,7 @@ async def callback(request):
             # Authentication committed successfully. A failed Discord edit must
             # not ask the driver to replay a consumed OpenID callback.
             print(f"STEAM REGISTRATION EMBED UPDATE FAILED: {type(error).__name__}", flush=True)
+    print('STEAM CALLBACK RESULT: reason=verified',flush=True)
     return web.Response(
         text=("Steam account verified for A&T registration. Return to your private Discord channel."
               + (" Run /register to resume onboarding completion." if completion_pending else "")),

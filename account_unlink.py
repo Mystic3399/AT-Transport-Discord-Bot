@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS driver_account_unlink_audit (
     before_state JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 '''
-SCOPES={'trucksbook','trucky','steam','all'}
+SCOPES={'trucksbook','trucky','haulmp','steam','all'}
 
 
 async def has_valid_tracking_link(conn, discord_user_id):
@@ -84,10 +84,14 @@ async def snapshot(conn,user_id):
     claims=await conn.fetch('SELECT * FROM unified_provider_claims WHERE discord_user_id=$1 ORDER BY provider',user_id)
     trucky=await conn.fetchrow('SELECT * FROM trucky_driver_links WHERE discord_user_id=$1',user_id)
     request=await conn.fetchrow('SELECT * FROM trucky_link_requests WHERE discord_user_id=$1',user_id)
+    haulmp=await conn.fetchrow('SELECT * FROM driver_haulmp_intent WHERE discord_user_id=$1',user_id)
+    haulmp_review=await conn.fetchrow('SELECT * FROM driver_haulmp_staff_review WHERE discord_user_id=$1',user_id)
+    step5=await conn.fetch('SELECT * FROM driver_onboarding_staff_approvals WHERE discord_user_id=$1 ORDER BY verification_channel_id',user_id)
     data=dict(legacy=dict(legacy) if legacy else None,steam=dict(steam) if steam else None,
               links=[dict(r) for r in links],claims=[dict(r) for r in claims],
-              trucky=dict(trucky) if trucky else None,request=dict(request) if request else None)
-    if not (steam or links or claims or trucky or request or (legacy and legacy['trucksbook_name']!=f'__unlinked_driver_{user_id}__')):
+              trucky=dict(trucky) if trucky else None,request=dict(request) if request else None,haulmp=dict(haulmp) if haulmp else None,
+              haulmp_review=dict(haulmp_review) if haulmp_review else None,staff_step5=[dict(r) for r in step5])
+    if not (steam or links or claims or trucky or request or haulmp or haulmp_review or (legacy and legacy['trucksbook_name']!=f'__unlinked_driver_{user_id}__')):
         raise ValueError('No linked accounts were found for this driver.')
     encoded=json.dumps(data,sort_keys=True,default=str,separators=(',',':'))
     return data,hashlib.sha256(encoded.encode()).hexdigest(),encoded
@@ -95,7 +99,7 @@ async def snapshot(conn,user_id):
 
 async def unlink(pool,user_id,actor_id,scope,expected):
     if scope not in SCOPES: raise ValueError('Choose a supported account type.')
-    providers=['trucksbook','trucky'] if scope in {'steam','all'} else [scope]
+    providers=['trucksbook','trucky','haulmp'] if scope in {'steam','all'} else [scope]
     async with pool.acquire() as conn:
         async with conn.transaction():
             # Use the same session/profile lock order as identity verification.
@@ -116,12 +120,23 @@ async def unlink(pool,user_id,actor_id,scope,expected):
                 # Keep the legacy row/FKs for history, but retire its routing identity.
                 await conn.execute("UPDATE driver_links SET trucksbook_user_id=NULL,trucksbook_name='__unlinked_driver_'||discord_user_id::text||'__' WHERE discord_user_id=$1",user_id)
                 await conn.execute('UPDATE driver_verifications SET trucksbook_user_id=NULL,trucksbook_name=NULL WHERE discord_user_id=$1',user_id)
+            if 'haulmp' in providers:
+                # Retire active membership/ownership mapping, not recorded jobs.
+                # Both original rows are retained in the immutable unlink audit.
+                await conn.execute('DELETE FROM driver_haulmp_staff_review WHERE discord_user_id=$1',user_id)
+                await conn.execute('DELETE FROM driver_haulmp_intent WHERE discord_user_id=$1',user_id)
+            # No prior staff onboarding approval survives a link detachment.
+            # Its original evidence is retained in the audit snapshot.
+            await conn.execute('DELETE FROM driver_onboarding_staff_approvals a USING unified_registration_sessions s WHERE a.discord_user_id=$1 AND s.discord_user_id=a.discord_user_id AND a.verification_channel_id=s.verification_channel_id',user_id)
             if scope in {'steam','all'}:
                 await conn.execute('DELETE FROM unified_steam_links WHERE discord_user_id=$1',user_id)
                 await conn.execute('DELETE FROM driver_card_steam_names WHERE discord_user_id=$1',user_id)
                 await conn.execute('UPDATE unified_steam_auth_states SET consumed_at=NOW() WHERE discord_user_id=$1 AND consumed_at IS NULL',user_id)
             remaining=await conn.fetchval('''SELECT EXISTS(SELECT 1 FROM unified_provider_links WHERE discord_user_id=$1)
-                OR EXISTS(SELECT 1 FROM driver_links WHERE discord_user_id=$1 AND trucksbook_user_id IS NOT NULL)''',user_id)
+                OR EXISTS(SELECT 1 FROM driver_links WHERE discord_user_id=$1 AND trucksbook_user_id IS NOT NULL)
+                OR EXISTS(SELECT 1 FROM driver_haulmp_intent h JOIN unified_registration_sessions s USING(discord_user_id)
+                    WHERE h.discord_user_id=$1 AND h.verification_channel_id=s.verification_channel_id
+                      AND s.status<>'cancelled' AND h.roster_membership_checked_at IS NOT NULL)''',user_id)
             if not remaining:
                 await conn.execute("UPDATE unified_driver_profiles SET status='pending' WHERE discord_user_id=$1 AND status<>'suspended'",user_id)
                 await conn.execute("UPDATE unified_registration_sessions SET status='pending',updated_at=NOW() WHERE discord_user_id=$1",user_id)

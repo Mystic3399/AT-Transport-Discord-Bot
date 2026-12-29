@@ -37,7 +37,7 @@ class DB:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('scope',['trucksbook','trucky','steam','all'])
+@pytest.mark.parametrize('scope',['trucksbook','trucky','haulmp','steam','all'])
 async def test_unlink_only_removes_selected_identity_tables_never_career_history(scope):
     db=DB()
     with patch.object(unlink,'snapshot',AsyncMock(return_value=({},'fingerprint','{}'))):
@@ -48,7 +48,11 @@ async def test_unlink_only_removes_selected_identity_tables_never_career_history
         assert not any(forbidden in query for query in sql)
     steam_deleted=any('delete from unified_steam_links' in q for q in sql)
     assert steam_deleted==(scope in {'steam','all'})
-    assert db.execute.call_args_list[1].args[2]==(['trucksbook','trucky'] if scope in {'steam','all'} else [scope])
+    assert db.execute.call_args_list[1].args[2]==(['trucksbook','trucky','haulmp'] if scope in {'steam','all'} else [scope])
+    assert any('delete from driver_haulmp_intent' in q for q in sql)==(scope in {'haulmp','steam','all'})
+    assert any('delete from driver_haulmp_staff_review' in q for q in sql)==(scope in {'haulmp','steam','all'})
+    assert all('truncate ' not in q for q in sql)
+    assert any('delete from driver_onboarding_staff_approvals' in q for q in sql)
 
 
 @pytest.mark.asyncio
@@ -73,7 +77,8 @@ def test_management_slash_command_has_account_choices_and_permission_defaults():
     command=bot.tree.get_command('unlink')
     assert command.default_permissions.manage_guild
     assert [p.name for p in command.parameters]==['driver','account']
-    assert len(command.parameters[1].choices)==4
+    assert len(command.parameters[1].choices)==5
+    assert {c.value for c in command.parameters[1].choices}==unlink.SCOPES
 
 
 def test_management_role_must_match_the_configured_staff_id():
@@ -81,3 +86,69 @@ def test_management_role_must_match_the_configured_staff_id():
     candidate.roles[0].id=50
     assert unlink.allowed(candidate,{50})
     assert not unlink.allowed(candidate,{99})
+
+@pytest.mark.asyncio
+async def test_haulmp_only_account_is_found_and_fingerprinted_in_review():
+    class Conn:
+        async def fetchrow(self,sql,user):
+            if "FROM driver_haulmp_intent" in sql:return {"discord_user_id":user,"requested_haulmp_id":"test-haulmp-id"}
+            if "FROM driver_haulmp_staff_review" in sql:return {"discord_user_id":user,"evidence_sha256":"a"*64}
+            return None
+        async def fetch(self,sql,user):
+            if "FROM driver_onboarding_staff_approvals" in sql:return [{"approved_by":3,"driver_number":9}]
+            return []
+    data,fp,encoded=await unlink.snapshot(Conn(),2)
+    assert data["haulmp"]["requested_haulmp_id"]=="test-haulmp-id"
+    assert data["haulmp_review"]["evidence_sha256"]=="a"*64
+    assert data["staff_step5"]==[{"approved_by":3,"driver_number":9}]
+    assert len(fp)==64
+    assert "test-haulmp-id" in encoded
+
+@pytest.mark.asyncio
+async def test_tracker_only_unlink_preserves_steam_and_other_tracker_records():
+    db=DB()
+    with patch.object(unlink,'snapshot',AsyncMock(return_value=({},'fingerprint','{}'))):
+        await unlink.unlink(db,2,1,'haulmp','fingerprint')
+    sql=[c.args[0].lower() for c in db.execute.call_args_list]
+    assert not any('delete from unified_steam_links' in q or 'delete from trucky_driver_links' in q or 'update driver_links set' in q for q in sql)
+    assert any('delete from driver_haulmp_staff_review' in q for q in sql)
+    assert any('delete from driver_haulmp_intent' in q for q in sql)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("room,exists,refresh_expected",[
+    (None,False,False),
+    ({"verification_channel_id":10,"status":"pending","completion_message_id":None},False,False),
+    ({"verification_channel_id":10,"status":"approved","completion_message_id":100},True,False),
+    ({"verification_channel_id":10,"status":"cancelled","completion_message_id":None},True,False),
+    ({"verification_channel_id":10,"status":"pending","completion_message_id":None},True,True),
+])
+async def test_unlink_refreshes_only_open_incomplete_room(room,exists,refresh_expected):
+    import ast
+    from pathlib import Path
+    import discord
+    tree=ast.parse(Path("bot.py").read_text())
+    cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="UnlinkConfirmation")
+    fn=next(n for n in cls.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="confirm_unlink")
+    fn.decorator_list=[]
+    class Pool:
+        def acquire(self):return self
+        async def __aenter__(self):return self
+        async def __aexit__(self,*a):pass
+        async def fetchrow(self,*a):return room
+    calls=SimpleNamespace(unlink=AsyncMock(),protected_owner=lambda _:False)
+    obj=SimpleNamespace(actor_id=1,user_id=2,scope="all",fingerprint="fake",stop=lambda:None)
+    interaction=SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),edit_original_response=AsyncMock(),
+        guild=SimpleNamespace(fetch_member=AsyncMock(return_value=member("Management",uid=2))))
+    refresh=AsyncMock()
+    log=AsyncMock()
+    ns={"discord":discord,"db_pool":Pool(),"account_unlink":calls,
+        "sync_unified_driver_roles":AsyncMock(),"sync_competition_role":AsyncMock(),
+        "WEEKLY_CHAMPION_ROLE_ID":1,"DRIVER_OF_THE_MONTH_ROLE_ID":2,
+        "log_verification":log,"refresh_unified_registration":refresh,
+        "bot":SimpleNamespace(get_channel=lambda i:object() if exists else None)}
+    exec(compile(ast.Module(body=[fn],type_ignores=[]),"unlink_test","exec"),ns)
+    await ns["confirm_unlink"](obj,interaction,None)
+    calls.unlink.assert_awaited_once()
+    log.assert_awaited_once()
+    if refresh_expected:refresh.assert_awaited_once_with(2)
+    else:refresh.assert_not_awaited()

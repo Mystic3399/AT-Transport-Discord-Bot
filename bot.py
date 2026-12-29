@@ -8827,9 +8827,21 @@ class UnlinkConfirmation(discord.ui.View):
             print(f"UNLINK ROLE CLEANUP RETRY PENDING: {type(error).__name__}", flush=True)
         try:
             await log_verification(interaction.guild,"🔗 Management account unlink",f"Manager: <@{self.actor_id}>\nDriver: <@{self.user_id}>\nAccount selection: **{self.scope}**\nCareer history retained. Audit snapshot saved.")
-            await refresh_unified_registration(self.user_id)
         except Exception as error:
             print(f"UNLINK NOTICE PENDING: {type(error).__name__}",flush=True)
+        # A completed/closed ticket is history. Do not try to refresh it
+        # or restart sign-in there after a successful account unlink.
+        try:
+            async with db_pool.acquire() as conn:
+                room=await conn.fetchrow("""SELECT s.verification_channel_id,s.status,f.completion_message_id
+                    FROM unified_registration_sessions s LEFT JOIN driver_onboarding_flow f
+                    ON f.discord_user_id=s.discord_user_id AND f.channel_id=s.verification_channel_id
+                    WHERE s.discord_user_id=$1""",self.user_id)
+            if (room and room['status']!='cancelled' and room['verification_channel_id']
+                    and not room['completion_message_id'] and bot.get_channel(room['verification_channel_id']) is not None):
+                await refresh_unified_registration(self.user_id)
+        except Exception as error:
+            print(f"UNLINK ACTIVE ROOM REFRESH DEFERRED: {type(error).__name__}",flush=True)
 
     @discord.ui.button(label="Cancel",style=discord.ButtonStyle.secondary)
     async def cancel_unlink(self,interaction,button):
@@ -8842,7 +8854,8 @@ class UnlinkConfirmation(discord.ui.View):
 @discord.app_commands.choices(account=[
     discord.app_commands.Choice(name="TrucksBook",value="trucksbook"),
     discord.app_commands.Choice(name="Trucky",value="trucky"),
-    discord.app_commands.Choice(name="Steam + tracking accounts",value="steam"),
+    discord.app_commands.Choice(name="HaulMP",value="haulmp"),
+    discord.app_commands.Choice(name="Steam + all tracking accounts",value="steam"),
     discord.app_commands.Choice(name="All linked accounts",value="all")])
 async def unlink_driver(ctx,driver:str,account:str):
     if ctx.guild is None or ctx.guild.id!=GUILD_ID or db_pool is None:
@@ -8855,7 +8868,7 @@ async def unlink_driver(ctx,driver:str,account:str):
         return
     scope=account.casefold()
     if scope not in account_unlink.SCOPES:
-        await ctx.reply("Choose TrucksBook, Trucky, Steam + tracking accounts, or All linked accounts.",ephemeral=True,mention_author=False)
+        await ctx.reply("Choose TrucksBook, Trucky, HaulMP, Steam + all tracking accounts, or All linked accounts.",ephemeral=True,mention_author=False)
         return
     await ctx.defer(ephemeral=True)
     try:
@@ -8872,11 +8885,13 @@ async def unlink_driver(ctx,driver:str,account:str):
         lines.append(f"{row['provider'].title()}: {discord.utils.escape_markdown(row.get('provider_display_name') or 'Linked')} (`{row['provider_account_id']}`)")
     if data['legacy'] and data['legacy']['trucksbook_user_id']:
         lines.append(f"Legacy TrucksBook: `{data['legacy']['trucksbook_user_id']}`")
+    if data['haulmp'] or data['haulmp_review']:
+        lines.append("HaulMP: active membership or reviewed identity recorded")
     if data['steam']:
         lines.append(f"Steam: `{data['steam']['steam_id64']}`")
     lines.append("\nEarned mileage, jobs, achievements and card preferences stay saved.")
     if scope in {'steam','all'}:
-        lines.append("Steam unlinking also disconnects both tracking providers. The driver must verify/link again.")
+        lines.append("Steam unlinking disconnects TrucksBook, Trucky and HaulMP. The driver must verify their own Steam account again.")
     await ctx.reply(embed=onboarding_flow.panel("🔗 REVIEW ACCOUNT UNLINK","\n".join(lines)),
         view=UnlinkConfirmation(ctx.author.id,user_id,scope,fingerprint),ephemeral=True,mention_author=False)
 

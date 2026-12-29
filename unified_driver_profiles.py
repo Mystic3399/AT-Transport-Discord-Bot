@@ -928,6 +928,10 @@ async def create_steam_auth_state(pool, discord_user_id, callback_base, ttl_minu
     async with pool.acquire() as conn:
         async with conn.transaction():
             await lock_active_registration(conn, discord_user_id)
+            # The newest explicit !linksteam request supersedes earlier
+            # outstanding links for this same account, without changing identity.
+            await conn.execute("""UPDATE unified_steam_auth_states SET consumed_at=NOW()
+                WHERE discord_user_id=$1 AND consumed_at IS NULL""",discord_user_id)
             await conn.execute("""
                 INSERT INTO unified_steam_auth_states
                     (state_hash,discord_user_id,expected_return_to,expires_at)
