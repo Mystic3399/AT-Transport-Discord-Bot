@@ -242,6 +242,7 @@ async def advance(pool,channel,user_id,view,controls=None):
                     'This is your **private A&T setup room**.\n\n'
                     + ('**1. Connect Steam** — required.\n**2. TrucksBook** — optional.\n'
                        '**3. Trucky** — optional.\n**4. HaulMP** — optional.\n**5. Reserve your driver number** — required.\n**6. Finish linking** — required.\n\n'
+                       'Each tracker is optional individually, but you must connect at least one. Authorised Recruitment staff can help skip an unused tracker here.\n\n'
                        if seq else '**1. Connect Steam** — confirm your gaming account.\n'
                        '**2. Link your tracker** — TrucksBook, Trucky, or both.\n'
                        '**3. Finish** — open your personal driver card.\n\n') +

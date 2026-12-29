@@ -10024,15 +10024,57 @@ async def skip_existing_driver_number(ctx):
 
 @bot.command(name="skip")
 async def skip_optional_provider(ctx):
+    """Skip the current optional provider for the room's applicant only."""
     import unified_registration_workflow_v2 as registration
     if not registration.enabled() or not onboarding_sequence.enabled() or ctx.guild is None or ctx.guild.id!=GUILD_ID or ctx.author.bot or db_pool is None:return
     verification=await get_verification_by_channel(ctx.channel.id)
-    if not verification or int(verification["discord_user_id"])!=ctx.author.id or not await accepted_application_onboarding.permitted(ctx):
-        await ctx.reply("Use !skip only in your own accepted private registration room.",mention_author=False);return
-    view=await registration.state(db_pool,ctx.author.id)
-    if not await onboarding_sequence.skip(db_pool,ctx.author.id,ctx.channel.id,view):
-        await ctx.reply("Only optional platforms can be skipped. Steam, number and finish linking are required.",mention_author=False);return
-    await refresh_unified_registration(ctx.author.id)
+    if (not verification or verification.get("status") not in ("pending","confirmed","completed")
+            or ctx.channel.permissions_for(ctx.guild.default_role).view_channel):
+        await ctx.reply("Use !skip in an active private A&T recruitment or VERIFY room.",mention_author=False);return
+    target_id=int(verification["discord_user_id"])
+    staff_actor=None
+    if target_id==ctx.author.id:
+        if not await accepted_application_onboarding.permitted(ctx):
+            await ctx.reply(accepted_application_onboarding.guidance(),mention_author=False);return
+    else:
+        # Use the same named current staff roles as !skipnumber; never
+        # accept a user-supplied target or operate on the staff account.
+        if not onboarding_sequence.selection_enabled() or getattr(ctx.channel,"category_id",None)!=VERIFICATION_CATEGORY_ID:
+            await ctx.reply("Staff !skip is only available in an active A&T private verification room.",mention_author=False);return
+        try:
+            actor=await ctx.guild.fetch_member(ctx.author.id)
+            if (actor.bot or welcome_access_system.is_restricted(actor) or
+                    not tachograph.STAFF_NUMBER_REUSE_TITLES.intersection(tachograph.company_titles(actor,GUILD_ID))):
+                await ctx.reply("Only the A&T Owner, General Manager, Recruitment Manager and Recruitment Team may skip optional platforms for another driver.",mention_author=False);return
+            target=await ctx.guild.fetch_member(target_id)
+        except (discord.HTTPException, discord.NotFound):
+            await ctx.reply("Could not confirm the current staff or applicant identity. No changes made.",mention_author=False);return
+        if (target.bot or welcome_access_system.is_restricted(target)
+                or not ctx.channel.permissions_for(target).view_channel):
+            await ctx.reply("The applicant's private room could not be confirmed. No changes made.",mention_author=False);return
+        if not await accepted_application_onboarding.accepted_member_or_bridge(target):
+            await ctx.reply("The applicant's website acceptance must be confirmed first. No changes made.",mention_author=False);return
+        staff_actor=actor.id
+    if not await recruitment_ticket_bridge.safe_room(db_pool,ctx.channel,target_id,GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS):
+        await ctx.reply("This room's private access could not be confirmed. No changes made.",mention_author=False);return
+    view=await registration.state(db_pool,target_id)
+    session=view.get("session")
+    if not session or session["verification_channel_id"]!=ctx.channel.id or session["status"]=="cancelled":
+        await ctx.reply("The applicant's active registration in this room could not be confirmed. No changes made.",mention_author=False);return
+    step=onboarding_sequence.stage(view)
+    if step==1:
+        await ctx.reply("Steam verification is required and cannot be skipped, including by staff. The applicant must use !linksteam with their own Steam account.",mention_author=False);return
+    if step not in (2,3,4):
+        await ctx.reply("Only optional tracking platforms (TrucksBook, Trucky or HaulMP) can be skipped. At least one tracker, a driver number and final linking are required.",mention_author=False);return
+    provider=onboarding_sequence.ORDER[step-2]
+    kwargs={"staff_actor":staff_actor} if staff_actor is not None else {}
+    if not await onboarding_sequence.skip(db_pool,target_id,ctx.channel.id,view,**kwargs):
+        await ctx.reply("This optional step has changed or cannot be skipped. Follow the latest numbered step. No changes made.",mention_author=False);return
+    if staff_actor is not None:
+        label=onboarding_controls.LABELS[provider]
+        await ctx.reply(f"✅ {label} skipped for the applicant by authorised A&T staff. Existing linked accounts, roles and mileage are unchanged. At least one tracking account must still be connected.",mention_author=False)
+        print(f"ONBOARDING STAFF OPTIONAL SKIP: provider={provider}",flush=True)
+    await refresh_unified_registration(target_id)
 
 
 @bot.command(name="reviewhaulmp")

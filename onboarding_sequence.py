@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS driver_onboarding_skips (
  skipped_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
  PRIMARY KEY(discord_user_id,verification_channel_id,provider)
 );
+ALTER TABLE driver_onboarding_skips ADD COLUMN IF NOT EXISTS skipped_by BIGINT;
 CREATE TABLE IF NOT EXISTS driver_onboarding_selections (
  discord_user_id BIGINT NOT NULL,
  verification_channel_id BIGINT NOT NULL,
@@ -249,7 +250,9 @@ async def select(pool,user,channel,providers,view):
                   WHERE discord_user_id=$1 AND verification_channel_id=$2 AND provider=ANY($3::text[])""",user,channel,reopen)
     return True
 
-async def skip(pool,user,channel,view):
+async def skip(pool,user,channel,view,*,staff_actor=None):
+    """Skip exactly one current optional provider; staff actor is authorised by the command."""
+    if staff_actor is not None and (type(staff_actor) is not int or staff_actor<=0 or staff_actor==user or not selection_enabled()):return False
     step=stage(view)
     if not enabled() or step not in (2,3,4):return False
     provider=ORDER[step-2]
@@ -264,6 +267,15 @@ async def skip(pool,user,channel,view):
                 selected=await effective_selection(conn,user,channel)
                 if selected is None or provider not in selected:return False
                 if not await room_editable(conn,user,channel):return False
-            await conn.execute("""INSERT INTO driver_onboarding_skips(discord_user_id,verification_channel_id,provider)
-                VALUES($1,$2,$3) ON CONFLICT DO NOTHING""",user,channel,provider)
+            if staff_actor is not None:
+                # Recheck the actual ordered stage under the same lock as
+                # linking and finalisation. Do not overwrite existing links.
+                profile=await conn.fetchrow("SELECT status FROM unified_driver_profiles WHERE discord_user_id=$1 FOR UPDATE",user)
+                if not profile or profile['status']=='suspended':return False
+                if not await locked_provider_stage_allowed(conn,user,channel,provider):return False
+                await conn.execute("""INSERT INTO driver_onboarding_skips(discord_user_id,verification_channel_id,provider,skipped_by)
+                    VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING""",user,channel,provider,staff_actor)
+            else:
+                await conn.execute("""INSERT INTO driver_onboarding_skips(discord_user_id,verification_channel_id,provider)
+                    VALUES($1,$2,$3) ON CONFLICT DO NOTHING""",user,channel,provider)
     return True
