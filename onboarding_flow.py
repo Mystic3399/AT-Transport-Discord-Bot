@@ -94,7 +94,7 @@ async def send_recruitment_banner_once(pool,channel,user_id):
     return await _post_banner_once(pool,channel,user_id,opening=True)
 
 
-async def send_completion_once(pool,channel,user_id):
+async def send_completion_once(pool,channel,user_id,preserve_ticket=False):
     """Caller must have completed the successful applicant role handoff."""
     await _post_banner_once(pool,channel,user_id,opening=False)
     async with pool.acquire() as conn:
@@ -103,7 +103,7 @@ async def send_completion_once(pool,channel,user_id):
             saved=await conn.fetchrow('SELECT completion_message_id FROM driver_onboarding_flow WHERE discord_user_id=$1 AND channel_id=$2 FOR UPDATE',user_id,channel.id)
             if saved['completion_message_id']:
                 return False
-            message=await send(channel,completion(),nonce=f'c{channel.id}')
+            message=await send(channel,completion(preserve_ticket=True) if preserve_ticket else completion(),nonce=f'c{channel.id}')
             await conn.execute('UPDATE driver_onboarding_flow SET completion_message_id=$3 WHERE discord_user_id=$1 AND channel_id=$2',
                 user_id,channel.id,message.id)
             return True
@@ -216,7 +216,7 @@ def instruction(view):
         'Linking connects your profile. Driving mileage is checked separately.')
 
 
-def completion():
+def completion(preserve_ticket=False):
     return panel('✅ YOU’RE REGISTERED • Welcome to A&T!',
         '**Your accounts are connected.**\n\n'
         'Open <#1553821609331138580> and type **`!profile`**.\n'
@@ -224,8 +224,8 @@ def completion():
         '🌍 **`/change country`** — choose your flag.\n'
         '🚛 **`/change truck`** — choose your fleet truck.\n'
         '🚚 **`/change trailer`** — choose a compatible trailer or oversized load.\n'
-        '📋 **`/myregistration`** — check linked accounts.\n\n'
-        '**This private room closes after a staff-only transcript is safely saved (about 30 seconds).**\nYour saved profile stays with you.', 'success')
+        '📋 **`/myregistration`** — check linked accounts.\n\n' +
+        ('**Recruitment will close this ticket after the staff-only transcript is saved.**\nYour saved profile stays with you.' if preserve_ticket else '**This private room closes after a staff-only transcript is safely saved (about 30 seconds).**\nYour saved profile stays with you.'), 'success')
 
 
 async def advance(pool,channel,user_id,view,controls=None):

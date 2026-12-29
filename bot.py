@@ -22,6 +22,7 @@ import shared_driver_ranks
 import race_announcements
 import steam_profile_names
 import onboarding_flow
+import recruitment_ticket_bridge
 import onboarding_sequence
 import onboarding_controls
 import accepted_application_onboarding
@@ -666,6 +667,8 @@ async def refresh_unified_registration(discord_user_id):
             return
         if channel is None or getattr(getattr(channel, "guild", None), "id", None) != GUILD_ID:
             raise ValueError("Registration channel unavailable in configured guild")
+        if not await recruitment_ticket_bridge.safe_room(db_pool,channel,discord_user_id,GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS):
+            print("RECRUITMENT TICKET: privacy check blocked status delivery",flush=True);return
         embed = onboarding_flow.panel("📋 YOUR SETUP • Live account status",
             "Your progress updates here automatically. Follow the latest numbered step in this room.")
         steam = (f"[Confirmed Steam account](https://steamcommunity.com/profiles/{view['steam_id64']})"
@@ -716,7 +719,7 @@ async def notify_steam_failure(discord_user_id,reason,event_key):
     if not session or session["status"]=="cancelled" or view["steam_status"]=="Verified":
         return
     channel=bot.get_channel(session["verification_channel_id"])
-    if channel and channel.guild.id==GUILD_ID:
+    if channel and channel.guild.id==GUILD_ID and await recruitment_ticket_bridge.safe_room(db_pool,channel,discord_user_id,GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS):
         await onboarding_flow.failure(db_pool,channel,discord_user_id,reason,event_key)
 
 
@@ -1175,6 +1178,7 @@ async def setup_database():
         await connection.execute(race_announcements.SCHEMA)
         await connection.execute(steam_profile_names.SCHEMA)
         await connection.execute(onboarding_flow.SCHEMA)
+        await connection.execute(recruitment_ticket_bridge.SCHEMA)
         await connection.execute(onboarding_sequence.SCHEMA)
         await connection.execute(provider_cards.SCHEMA)
         await connection.execute(haulmp_link_review.SCHEMA)
@@ -2846,7 +2850,7 @@ async def get_verification_by_channel(
         return None
 
     async with db_pool.acquire() as connection:
-        return await connection.fetchrow(
+        row = await connection.fetchrow(
             """
             SELECT
                 discord_user_id,
@@ -2862,6 +2866,12 @@ async def get_verification_by_channel(
             """,
             channel_id,
         )
+
+    if row and await recruitment_ticket_bridge.adopted(db_pool,channel_id,int(row["discord_user_id"])):
+        channel=bot.get_channel(channel_id)
+        if not await recruitment_ticket_bridge.safe_room(db_pool,channel,int(row["discord_user_id"]),GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS):
+            return None
+    return row
 
 
 async def driver_already_linked(
@@ -4044,6 +4054,18 @@ async def on_ready():
         check_onboarding_configuration(
             guild
         )
+        if recruitment_ticket_bridge.enabled():
+            try:
+                panel_channel=guild.get_channel(recruitment_ticket_bridge.PANEL_CHANNEL)
+                category=guild.get_channel(VERIFICATION_CATEGORY_ID)
+                source_present=False
+                if panel_channel:
+                    async for panel_message in panel_channel.history(limit=15):
+                        if panel_message.author.bot and panel_message.author.id==recruitment_ticket_bridge.sender_id() and panel_message.webhook_id is None:
+                            source_present=True;break
+                print(f"RECRUITMENT TICKET CONFIG: panel={'confirmed' if source_present else 'source_unconfirmed'} category={'found' if category else 'missing'}",flush=True)
+            except Exception as error:
+                print("RECRUITMENT TICKET CONFIG CHECK FAILED: %s" % type(error).__name__,flush=True)
 
         try:
             await sync_all_role_category_dividers(guild)
@@ -4221,6 +4243,19 @@ async def on_message(message):
     if message_guild is not None and message_guild.id != GUILD_ID:
         return
     if message_guild is None and getattr(message, "webhook_id", None) is None:
+        return
+    # Only the trusted recruitment opening can trigger a private introduction.
+    if not staging and db_pool is not None and recruitment_ticket_bridge.opening(message):
+        try:
+            import unified_registration_workflow_v2 as registration
+            if not registration.enabled():
+                return
+            owner=recruitment_ticket_bridge.private_owner(message.channel,GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS)
+            if owner and not welcome_access_system.is_restricted(owner):
+                await recruitment_ticket_bridge.intro(db_pool,message.channel,owner,onboarding_flow)
+                print("RECRUITMENT TICKET: private intro available",flush=True)
+        except Exception as error:
+            print("RECRUITMENT TICKET INTRO FAILED: %s" % type(error).__name__,flush=True)
         return
     # Dedicated HaulMP channel: never falls into other provider award paths.
     if webhook_id is not None and not staging:
@@ -9375,17 +9410,11 @@ async def register_driver(ctx):
     if ctx.guild.id != GUILD_ID:
         return
 
-    if ctx.channel.id != ONBOARDING_CHANNEL_ID:
-        await onboarding_reply(
-            "Please use the A&T driver onboarding "
-            "channel to start verification.",
-            mention_author=False,
-        )
-        return
-
     member = ctx.author
-
     if member.bot:
+        return
+    if ctx.channel.id != ONBOARDING_CHANNEL_ID and not recruitment_ticket_bridge.enabled():
+        await onboarding_reply("Please use the A&T driver onboarding channel to start verification.",mention_author=False)
         return
 
     # Respond to slash commands before database checks and channel creation,
@@ -9402,8 +9431,22 @@ async def register_driver(ctx):
         )
         return
 
+    adopt_ticket=False
+    if ctx.channel.id!=ONBOARDING_CHANNEL_ID:
+        import unified_registration_workflow_v2 as registration
+        if not registration.enabled():
+            await onboarding_reply("Secure onboarding is temporarily unavailable. Your existing recruitment ticket is preserved.",mention_author=False);return
+        try:
+            adopt_ticket=await recruitment_ticket_bridge.identify(db_pool,ctx.channel,member,GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS)
+        except Exception as error:
+            print("RECRUITMENT TICKET CHECK FAILED: %s" % type(error).__name__,flush=True)
+        if not adopt_ticket:
+            await onboarding_reply("Use /register in your own A&T recruitment ticket or the driver onboarding channel.",mention_author=False);return
     if not await accepted_application_onboarding.permitted(ctx):
-        await onboarding_reply(accepted_application_onboarding.guidance(),mention_author=False);return
+        guidance=accepted_application_onboarding.guidance()
+        if adopt_ticket:
+            guidance="Complete your website application, verify your email and link this Discord account in the Drivers Hub. Once accepted, retry /register here; your private recruitment ticket stays open."
+        await onboarding_reply(guidance,mention_author=False);return
 
     # ------------------------------------------
     # CHECK FOR EXISTING DRIVER LINK
@@ -9436,6 +9479,8 @@ async def register_driver(ctx):
             )
 
             if existing_channel:
+                if adopt_ticket and existing_channel.id!=ctx.channel.id:
+                    await onboarding_reply("An active registration already exists. Continue in that private room or contact Recruitment before switching tickets.",mention_author=False);return
                 import unified_registration_workflow_v2 as registration
                 if registration.enabled():
                     await unified_driver_profiles.begin_registration(db_pool, member.id, existing_channel.id)
@@ -9463,7 +9508,7 @@ async def register_driver(ctx):
         VERIFICATION_CATEGORY_ID
     )
 
-    if not isinstance(
+    if not adopt_ticket and not isinstance(
         category,
         discord.CategoryChannel,
     ):
@@ -9536,7 +9581,7 @@ async def register_driver(ctx):
     # ------------------------------------------
 
     try:
-        verification_channel = (
+        verification_channel = ctx.channel if adopt_ticket else (
             await ctx.guild.create_text_channel(
                 name=safe_channel_name(
                     member
@@ -9606,15 +9651,11 @@ async def register_driver(ctx):
             f"{error}"
         )
 
-        try:
-            await verification_channel.delete(
-                reason=(
-                    "A&T verification database "
-                    "save failed"
-                )
-            )
-        except discord.HTTPException:
-            pass
+        if not adopt_ticket:
+            try:
+                await verification_channel.delete(reason="A&T verification database save failed")
+            except discord.HTTPException:
+                pass
 
         await onboarding_reply(
             (
@@ -9627,15 +9668,11 @@ async def register_driver(ctx):
         return
 
     if not saved:
-        try:
-            await verification_channel.delete(
-                reason=(
-                    "A&T verification database "
-                    "unavailable"
-                )
-            )
-        except discord.HTTPException:
-            pass
+        if not adopt_ticket:
+            try:
+                await verification_channel.delete(reason="A&T verification database unavailable")
+            except discord.HTTPException:
+                pass
 
         await onboarding_reply(
             (
@@ -9651,7 +9688,10 @@ async def register_driver(ctx):
     # ------------------------------------------
 
     # Standalone Recruitment Team banner comes before the first embed.
-    await onboarding_flow.send_recruitment_banner_once(db_pool,verification_channel,member.id)
+    if adopt_ticket:
+        await recruitment_ticket_bridge.intro(db_pool,verification_channel,member,onboarding_flow)
+    else:
+        await onboarding_flow.send_recruitment_banner_once(db_pool,verification_channel,member.id)
 
     embed = discord.Embed(
         title="🚛 A&T TRANSPORT LTD — UNIFIED DRIVER REGISTRATION",
@@ -9687,8 +9727,8 @@ async def register_driver(ctx):
 
     await onboarding_reply(
         (
-            f"{member.mention}, your private "
-            "verification channel has been created: "
+            f"{member.mention}, your private " +
+            ("registration continues in this ticket: " if adopt_ticket else "verification channel has been created: ") +
             f"{verification_channel.mention}"
         ),
         mention_author=False,
@@ -11455,16 +11495,24 @@ async def confirm_verification(
                 mention_author=False,
             )
             return
-        await onboarding_flow.send_completion_once(db_pool,ctx.channel,ctx.author.id)
+        adopted_ticket=await recruitment_ticket_bridge.adopted(db_pool,ctx.channel.id,ctx.author.id)
+        if not await recruitment_ticket_bridge.safe_room(db_pool,ctx.channel,ctx.author.id,GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS):
+            print("RECRUITMENT TICKET: privacy check blocked completion notice",flush=True);return
+        await onboarding_flow.send_completion_once(db_pool,ctx.channel,ctx.author.id,preserve_ticket=adopted_ticket)
         await asyncio.sleep(30)
         # Recheck after the grace period: cancellation/suspension or a different
         # registration channel must not cause deletion of the wrong channel.
         view = await registration.state(db_pool, ctx.author.id)
         if not view['ready'] or not view['session'] or view['session']['verification_channel_id'] != ctx.channel.id:
             return
+        if not await recruitment_ticket_bridge.safe_room(db_pool,ctx.channel,ctx.author.id,GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS):
+            print("RECRUITMENT TICKET: privacy check blocked completion receipt",flush=True);return
         import verification_transcript
         if not await verification_transcript.archive(db_pool,ctx.channel,ctx.author.id,VERIFICATION_LOG_CHANNEL_ID,VERIFICATION_STAFF_ROLE_IDS,"Completed",view):
             await ctx.reply("Registration is complete. The staff transcript could not be safely saved, so this private room will stay open. Contact Management and retry !finishlinking.",mention_author=False)
+            return
+        if adopted_ticket:
+            await ctx.reply("Your full staff transcript has been saved. Recruitment can close this ticket using the normal Ticket Tool Close Ticket button.",mention_author=False)
             return
         try:
             await ctx.channel.delete(reason="A&T driver registration confirmed by applicant")
@@ -12168,6 +12216,7 @@ async def cancel_verification(
         await ctx.reply('Cancellation could not be saved. Your channel was retained; please retry.', mention_author=False)
         return
 
+    adopted_ticket=await recruitment_ticket_bridge.adopted(db_pool,ctx.channel.id,applicant_id)
     await log_verification(
         ctx.guild,
         "❌ Driver Verification Cancelled",
@@ -12187,8 +12236,7 @@ async def cancel_verification(
         description=(
             "This A&T driver verification has "
             "been cancelled.\n\n"
-            "This private channel will now be "
-            "removed."
+            + ("Recruitment will close this existing ticket after the transcript is saved." if adopted_ticket else "This private channel will now be removed.")
         ),
         colour=discord.Colour.red(),
     )
@@ -12218,6 +12266,8 @@ async def cancel_verification(
         if not await verification_transcript.archive(db_pool,ctx.channel,applicant_id,VERIFICATION_LOG_CHANNEL_ID,VERIFICATION_STAFF_ROLE_IDS,"Cancelled"):
             await ctx.reply("Cancellation saved, but the staff transcript could not be safely saved. This room will stay open for Management.",mention_author=False)
             return
+    if adopted_ticket:
+        await ctx.reply("Registration cancelled. Recruitment can close this ticket through Ticket Tool.",mention_author=False);return
     try:
         await ctx.channel.delete(
             reason=(
