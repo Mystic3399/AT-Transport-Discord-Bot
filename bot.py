@@ -669,30 +669,12 @@ async def refresh_unified_registration(discord_user_id):
             raise ValueError("Registration channel unavailable in configured guild")
         if not await recruitment_ticket_bridge.safe_room(db_pool,channel,discord_user_id,GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS):
             print("RECRUITMENT TICKET: privacy check blocked status delivery",flush=True);return
-        embed = onboarding_flow.panel("📋 YOUR SETUP • Live account status",
-            "Your progress updates here automatically. Follow the latest numbered step in this room.")
-        steam = (f"[Confirmed Steam account](https://steamcommunity.com/profiles/{view['steam_id64']})"
-                 if view["steam_id64"] else "Use !linksteam")
-        embed.add_field(name="Steam — " + view["steam_status"], value=steam, inline=False)
-        for provider, label in (("trucksbook", "TrucksBook"), ("trucky", "Trucky")):
-            account = view["accounts"][provider]
-            details = discord.utils.escape_markdown(account["display_name"] or "")[:150]
-            if account["account_id"]:
-                details += f" (ID {account['account_id']})"
-            embed.add_field(name=f"{label} — {account['status']}", value=details or "No account linked", inline=False)
-        if view.get("haulmp_requested"):
-            embed.add_field(name="HaulMP — verified" if view.get("haulmp_verified") else "HaulMP — A&T member confirmed",
-                value="Identity reviewed; tracking scope separately checked." if view.get("haulmp_verified") else "\n".join(provider_cards.haulmp_reporting_summary()),inline=False)
-        if onboarding_sequence.assigned_number(view.get("assigned_driver_number")):
-            number_copy=f"{view['assigned_driver_number']:03d} • retained; no $getnumber needed."
-            if view.get('staff_step5_approved'):
-                number_copy+="\nStep 5 approved by A&T staff."
-            elif onboarding_sequence.can_confirm(view):
-                number_copy+="\nReady to finish linking."
-            elif onboarding_sequence.staff_step5_eligible(view):
-                number_copy+="\nIf stuck, ask authorised staff to use `!skipnumber`."
-            embed.add_field(name="Driver number — already assigned",value=number_copy,inline=False)
-        embed.set_footer(text="Linked records your chosen provider account. Verified requires ownership evidence. Mileage is processed separately.")
+        haulmp_handle=None
+        if view.get('haulmp_requested'):
+            async with db_pool.acquire() as conn:
+                claim=await provider_cards.haulmp_public_claim(conn,discord_user_id)
+            if claim is not None:haulmp_handle=claim[1]
+        embed=onboarding_flow.account_status_panel(view,haulmp_handle=haulmp_handle)
         message_id = session.get("verification_message_id")
         message = None
         if message_id:
@@ -10033,7 +10015,7 @@ async def skip_existing_driver_number(ctx):
     # choices, bound to exact current number and links. No role or mileage write.
     if not await onboarding_sequence.approve_staff_step5(db_pool,target.id,ctx.channel.id,actor.id):
         await ctx.reply("The driver's current number or account choices changed or could not be confirmed. No approval recorded.",mention_author=False);return
-    await ctx.reply(f"✅ Step 5 approved for driver {number:03d}. Existing number retained. The driver can now use !finishlinking. Account ownership and mileage checks are unchanged.",mention_author=False)
+    await ctx.reply(f"✅ Step 5 approved for driver {number:03d}. Driver number already assigned. The driver can now use !finishlinking. Account ownership and mileage checks are unchanged.",mention_author=False)
     await refresh_unified_registration(target.id)
 
 
@@ -10893,7 +10875,7 @@ async def myregistration(ctx):
                 selection=view.get('selected_sources')
                 lines.append("Selected platforms: "+("Choose via !providers" if selection is None else ", ".join(selection) or "None"))
             if sequence.assigned_number(view.get('assigned_driver_number')):
-                lines.append(f"Driver number {view['assigned_driver_number']:03d} retained; no $getnumber needed.")
+                lines.append(f"Driver number {view['assigned_driver_number']:03d} assigned; no $getnumber needed.")
             from driver_number_roles import DRIVER_ROLE_ID
             if ctx.author.id==ctx.guild.owner_id or DRIVER_ROLE_ID in {r.id for r in ctx.author.roles}:
                 lines.append("Current A&T access: active. You can add accounts via /register.")

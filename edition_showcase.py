@@ -194,7 +194,7 @@ def render(name,source,record):
         metric((797,889,1545,982),'COMPLETED JOBS',a._num(data.get('jobs') if data else None))
         status,col=a.connection_badge(record.get('status'),record.get('name'))
         a._account_panel(cv,(48,994,799,1054),source,record,status,col)
-        t((810,994,1537,1024),'A&T CREDITED SOURCE RECORDS' if record.get('scope')=='at_credited' else 'ACCEPTED SOURCE RECORDS' if record.get('status')=='Verified' else 'MILEAGE VERIFICATION PENDING' if record.get('status') in ('Linked — verification pending','Pending verification') else 'NO CONNECTED SOURCE RECORDS',25,colour=trim,sans=True)
+        t((810,994,1537,1024),'HISTORICAL A&T SOURCE RECORDS' if record.get('scope')=='historical_source' and data else 'A&T CREDITED SOURCE RECORDS' if record.get('scope')=='at_credited' else 'ACCEPTED SOURCE RECORDS' if record.get('status')=='Verified' else 'MILEAGE VERIFICATION PENDING' if record.get('status') in ('Linked — verification pending','Pending verification') else 'NO CONNECTED SOURCE RECORDS',25,colour=trim,sans=True)
         t((810,1026,1537,1055),'RACE NOT TRACKED BY THIS SOURCE',19,colour=accent,sans=True)
     elif source=='trucky':
         # Amber motorsport telemetry, rig centred with data rails on both
@@ -215,7 +215,7 @@ def render(name,source,record):
         footer_surface()
         readable((41,890,1545,934),'TRUCKY MILEAGE TRACKER',33,accent)
         account(936)
-        t((45,1000,1539,1026),'ACCEPTED SOURCE RECORDS' if record.get('status')=='Verified' else 'MILEAGE VERIFICATION PENDING' if record.get('status') in ('Linked — verification pending','Pending verification') else 'NO CONNECTED SOURCE RECORDS',23,colour=trim,sans=True)
+        t((45,1000,1539,1026),'HISTORICAL A&T SOURCE RECORDS' if record.get('scope')=='historical_source' and data else 'ACCEPTED SOURCE RECORDS' if record.get('status')=='Verified' else 'MILEAGE VERIFICATION PENDING' if record.get('status') in ('Linked — verification pending','Pending verification') else 'NO CONNECTED SOURCE RECORDS',23,colour=trim,sans=True)
         t((45,1030,1539,1058),'SOURCE TOTALS MAY OVERLAP COMBINED',20,colour=accent,sans=True)
     else:
         # HaulMP: green convoy compass (from real edition ornament) and

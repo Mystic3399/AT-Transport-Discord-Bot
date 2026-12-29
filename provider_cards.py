@@ -231,6 +231,66 @@ def archived_trucky_rows(archives,user,account_id):
             except (ValueError,TypeError,KeyError,InvalidOperation):continue
     return results
 
+async def historical_link_allowed(conn,user,source,account_id):
+    """Current linked account + verified Steam, never bare or conflicting claims."""
+    if source not in ('trucksbook','trucky') or not isinstance(account_id,str) or not account_id.isascii() or not account_id.isdecimal() or int(account_id)<=0:
+        return False
+    return bool(await conn.fetchval("""SELECT EXISTS(
+        SELECT 1 FROM unified_provider_links l JOIN unified_steam_links s USING(discord_user_id)
+        JOIN unified_driver_profiles p USING(discord_user_id)
+        WHERE l.discord_user_id=$1 AND l.provider=$2 AND l.provider_account_id=$3
+          AND s.verified_at IS NOT NULL AND p.status<>'suspended'
+          AND NOT EXISTS(SELECT 1 FROM unified_provider_claims c WHERE c.provider=$2
+             AND c.provider_account_id=$3 AND c.discord_user_id<>$1 AND c.status IN ('pending','approved')))""",user,source,account_id))
+
+
+async def historical_relink_cutoff(conn,user,source,account_id):
+    """Exact prior same-Steam/account evidence; display-only, never ownership reapproval."""
+    return await conn.fetchval("""SELECT MAX(a.created_at) FROM driver_account_unlink_audit a
+      JOIN unified_steam_links s ON s.discord_user_id=a.discord_user_id
+      WHERE a.discord_user_id=$1 AND $2=ANY(a.providers)
+      AND s.verified_at IS NOT NULL AND a.before_state->'steam'->>'steam_id64'=s.steam_id64
+      AND a.before_state->'steam'->>'verified_at' IS NOT NULL
+      AND (
+        ($2='trucksbook' AND a.before_state->'legacy'->>'trucksbook_user_id'=$3
+          AND a.before_state->'legacy'->>'trucksbook_name' NOT LIKE '__unlinked_driver_%')
+        OR EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.before_state->'links')='array'
+                    THEN a.before_state->'links' ELSE '[]'::jsonb END) l
+          WHERE l->>'provider'=$2 AND l->>'provider_account_id'=$3 AND l->>'verified_at' IS NOT NULL
+          AND EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.before_state->'claims')='array'
+                     THEN a.before_state->'claims' ELSE '[]'::jsonb END) c
+            WHERE c->>'provider'=$2 AND c->>'provider_account_id'=$3 AND c->>'status'='approved'
+             AND c->>'membership_confirmed'='true' AND c->>'ownership_confirmed'='true'
+             AND c->>'ownership_evidence_sha256' IS NOT NULL
+             AND (($2='trucky' AND c->>'ownership_evidence_kind'='trucky_signed_job_steam_match')
+               OR ($2='trucksbook' AND c->>'ownership_evidence_kind'='trucksbook_staff_reviewed_profile_steam_mapping'
+                 AND c->>'reviewed_by' IS NOT NULL AND c->>'reviewed_at' IS NOT NULL)))))""",user,source,account_id)
+
+
+def _before_cutoff(when,cutoff):
+    try:return when is not None and cutoff is not None and when<=cutoff
+    except TypeError:return False
+
+
+def retained_tb_rows(rows,user,account_id,cutoff):
+    """Exact own credited jobs, plus source-unknown legacy credits only with prior identity proof."""
+    own=[]
+    for r in rows:
+        row=dict(r)
+        if row.get('discord_user_id')!=user:continue
+        if trusted_tb_source(row,account_id):own.append(row);continue
+        # No conflicting identity, malformed evidence or route information
+        # may be attributed to this account. Historical A&T credits lacking
+        # account evidence may show their own distance only.
+        if not _before_cutoff(row.get('delivered_at'),cutoff) or row.get('event_account') is not None:continue
+        raw=row.get('source_history')
+        history=unpack(raw)
+        if raw is not None and (not isinstance(history,list) or any(not isinstance(x,dict) or x.get('account_id') is not None for x in history)):continue
+        row['source_payload']=None;row['source_history']=None;row['event_account']=None
+        own.append(row)
+    return own
+
+
 async def source_record(conn,user,source,status):
     account=status[source]
     if source=='haulmp':
@@ -239,7 +299,9 @@ async def source_record(conn,user,source,status):
               if report_enabled else 'A&T roster member confirmed. Mileage tracking: Not connected (secure API unavailable). Miles Driven only; no Real/Race distinction.'
               if account['status']=='Selected — review pending' else 'Miles Driven only; no Real/Race distinction. Verified HaulMP tracking scope is unavailable.')
         return {**account,'mileage':None,'note':note,'haulmp_public_reporting_active':report_enabled}
-    if account['status']!='Verified' and not (source=='trucksbook' and account['status']==TB_TRACKING_LINKED):return {**account,'mileage':None,'note':'Mileage withheld pending independent ownership and membership verification.'}
+    historical=account['status']=='Linked — verification pending' and await historical_link_allowed(conn,user,source,account['id'])
+    if account['status']!='Verified' and not (source=='trucksbook' and account['status']==TB_TRACKING_LINKED) and not historical:return {**account,'mileage':None,'note':'Mileage withheld pending independent ownership and membership verification.'}
+    cutoff=await historical_relink_cutoff(conn,user,source,account['id']) if historical else None
     if source=='trucksbook':
         rows=await conn.fetch("""SELECT 'trucksbook' AS provider,p.job_id,p.discord_user_id,p.accepted_distance AS miles,
         'real' AS mileage_type,p.processed_at AS delivered_at,e.source_payload,e.provider_account_id AS event_account,history.source_history
@@ -249,6 +311,10 @@ async def source_record(conn,user,source,status):
          'destination',h.evidence->'destination','game',h.evidence->'game','cargo',h.evidence->'cargo')) source_history
          FROM pending_provider_job_history_v2 h WHERE h.provider='trucksbook' AND h.provider_job_id=p.job_id AND h.source_kind='verified_webhook_source') history ON TRUE
         WHERE p.discord_user_id=$1 AND p.accepted_distance>0 AND LOWER(p.statistics) LIKE 'real%'""",user)
+        if historical:
+            result=project(retained_tb_rows(rows,user,account['id'],cutoff))
+            return {**account,'mileage':result if result['jobs'] else None,'scope':'historical_source',
+                    'note':'Previously recorded A&T TrucksBook history; current source ownership and new mileage verification remain separate.' if result['jobs'] else 'No previously confirmed source jobs found for this account.'}
         if account['status']==TB_TRACKING_LINKED:
             # A&T-owned processed_jobs are already credited to this Discord
             # driver, not imported from a claimed external account. Show those
@@ -269,16 +335,19 @@ async def source_record(conn,user,source,status):
         result=project([dict(r) for r in rows if trusted_tb_source(dict(r),account['id'])])
         note='Verified accepted Real source records only; historical totals without account evidence excluded.'
     else:
+        # Unverified relinks may display already credited exact-account jobs.
+        # Retained authenticated receipts are available only with exact prior
+        # verified Steam/account evidence and a historical unlink cutoff.
         rows=await conn.fetch("""SELECT provider,provider_job_id,provider_account_id,source_kind,evidence
           FROM pending_provider_job_history_v2 WHERE provider='trucky' AND source_kind='authenticated_api'
           AND provider_job_id IN(SELECT provider_job_id FROM pending_provider_job_history_v2 WHERE provider='trucky'
-          AND provider_account_id=$1 AND source_kind='authenticated_api')""",account['id'])
+          AND provider_account_id=$1 AND source_kind='authenticated_api')""",account['id']) if not historical or cutoff is not None else []
         groups=defaultdict(list)
         for r in rows:groups[r['provider_job_id']].append(dict(r))
         valid=[]
         for versions in groups.values():
             c=vault_candidate(versions,user)
-            if c and c['provider_account_id']==account['id']:
+            if c and c['provider_account_id']==account['id'] and (not historical or _before_cutoff(c.get('delivered_at'),cutoff)):
                 valid.append(dict(provider='trucky',job_id=c['provider_job_id'],mileage_type=c['mileage_type'],miles=c['miles'],delivered_at=c.get('delivered_at'),source_payload={'job_metadata':c.get('job_metadata',{})}))
         credited=await conn.fetch("""SELECT c.provider,c.provider_job_id AS job_id,c.mileage_type,c.miles,c.delivered_at,e.source_payload
           FROM unified_v2_production_credit_ledger c LEFT JOIN unified_provider_job_events e ON e.provider=c.provider
@@ -289,6 +358,9 @@ async def source_record(conn,user,source,status):
             archives=await conn.fetch("SELECT original_legs FROM historical_tacho_correction_archive_v1 WHERE discord_user_id=$1",user)
         result=project(valid+[dict(r) for r in credited]+archived_trucky_rows([dict(a) for a in archives],user,account['id']))
         note='Validated retained API and credited source jobs; no historical aggregates.'
+    if historical:
+        return {**account,'mileage':result if result['jobs'] else None,'scope':'historical_source',
+                'note':'Previously recorded Trucky source history; source totals may overlap Combined. Current new mileage verification remains separate.' if result['jobs'] else 'No previously confirmed source jobs found for this account.'}
     return {**account,'mileage':result if result['jobs'] else None,'note':note if result['jobs'] else 'No independently confirmed source jobs available yet.'}
 
 async def connections(conn,user,provider_status,*,discord_connected):

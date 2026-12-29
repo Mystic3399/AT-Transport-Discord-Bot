@@ -126,6 +126,58 @@ def stage(view):
     return 3
 
 
+def account_status_panel(view,haulmp_handle=None):
+    """Compact, readable private onboarding status; linking is not mileage approval."""
+    embed=panel("📋 YOUR A&T CONNECTIONS","Your accounts and driver number update automatically. Follow the current numbered step.")
+    steam=view.get('steam_status')
+    if steam=='Verified':
+        steam_name='✅ Steam — Connected'
+        steam_value=f"[Confirmed Steam account](https://steamcommunity.com/profiles/{view['steam_id64']})" if view.get('steam_id64') else "Steam sign-in confirmed"
+    elif steam=='Pending':
+        steam_name='⏳ Steam — Awaiting sign-in';steam_value="Return here after signing in."
+    else:
+        steam_name='⚪ Steam — Not connected';steam_value="Use **!linksteam**"
+    embed.add_field(name=steam_name,value=steam_value,inline=False)
+    def skipped(source):
+        selected=view.get('selected_sources')
+        return source in view.get('skipped_sources',()) or (selected is not None and source not in selected)
+    for provider,label in (('trucksbook','TrucksBook'),('trucky','Trucky')):
+        account=view.get('accounts',{}).get(provider,{})
+        status=account.get('status','Not Linked')
+        if status in ('Linked','Verified'):
+            marker='✅ Connected'
+            value=discord.utils.escape_markdown(account.get('display_name') or 'Linked account')[:150]
+            if account.get('account_id'):value+=f" • ID `{account['account_id']}`"
+        elif status=='Pending':
+            marker='⏳ Pending';value='Account link awaiting confirmation.'
+        elif skipped(provider):
+            marker='⏭ Skipped';value='Platform not selected.'
+        else:
+            marker='⚪ Not connected';value='Optional platform.'
+        icon,display=marker.split(' ',1)
+        embed.add_field(name=f"{icon} {label} — {display}",value=value,inline=False)
+    if view.get('haulmp_requested'):
+        marker='✅ Linked' if not view.get('haulmp_verified') else '✅ Verified'
+        handle=discord.utils.escape_markdown(str(haulmp_handle))[:80] if haulmp_handle else None
+        value=(f"**{handle}** • " if handle else '')+('A&T membership confirmed' if not view.get('haulmp_verified') else 'A&T membership and identity confirmed')
+    elif skipped('haulmp'):
+        marker='⏭ Skipped';value='Platform not selected.'
+    else:
+        marker='⚪ Not connected';value='Optional platform.'
+    icon,display=marker.split(' ',1)
+    embed.add_field(name=f"{icon} HaulMP — {display}",value=value,inline=False)
+    if onboarding_sequence.assigned_number(view.get('assigned_driver_number')):
+        number_copy=f"**{view['assigned_driver_number']:03d}** • Given to you. No $getnumber needed."
+        if view.get('staff_step5_approved'):number_copy+="\nStep 5 approved by A&T staff."
+        elif onboarding_sequence.can_confirm(view):number_copy+="\nReady to finish linking."
+        elif onboarding_sequence.staff_step5_eligible(view):number_copy+="\nIf stuck, ask authorised staff to use `!skipnumber`."
+        embed.add_field(name="✅ Driver number — assigned",value=number_copy,inline=False)
+    else:
+        embed.add_field(name="⚪ Driver number — Awaiting assignment",value="Follow Step 5 when prompted.",inline=False)
+    embed.set_footer(text="Account connection and verified mileage eligibility are checked separately.")
+    return embed
+
+
 def sequence_instruction(view):
     step=onboarding_sequence.stage(view)
     if step==0:
@@ -172,7 +224,7 @@ def sequence_instruction(view):
     details='\n'.join(rows)+'\n\n'
     if step==5:
         if onboarding_sequence.assigned_number(view.get('assigned_driver_number')):
-            details+=f"**Existing driver number {view['assigned_driver_number']:03d} retained.** No need to run `$getnumber` again.\n\n"
+            details+=f"**Driver number {view['assigned_driver_number']:03d} assigned to you.** No need to run `$getnumber` again.\n\n"
             details+='Complete the remaining tracking-account checks, or ask authorised A&T recruitment staff to approve Step 5 in this room using `!skipnumber`. Your existing number does not need to be reissued.'
             return panel('🔗 STEP 5 OF 6 • Complete account checks',details)
         if onboarding_sequence.can_request_number(view):
@@ -182,7 +234,7 @@ def sequence_instruction(view):
         else:
             details+='Verify Steam, complete every selected platform choice and connect at least one tracking account first. If you skipped a platform by mistake, use `!providers reset` to revisit it. Existing accounts stay connected.'
         return panel('🔢 STEP 5 OF 6 • Reserve driver number (required)',details)
-    details+=f"**Assigned driver number:** {view['assigned_driver_number']:03d} • retained automatically. No `$getnumber` needed.\n\n"
+    details+=f"**Assigned driver number:** {view['assigned_driver_number']:03d} • given to you. No `$getnumber` needed.\n\n"
     if view.get('staff_step5_approved'):
         details+='**Step 5 approved by A&T staff.** This permits onboarding only; independent tracking and mileage checks remain unchanged.\n\n'
     details+='Check your accounts, then copy:\n```\n!finishlinking\n```\nOnly this final command can complete onboarding and grant Driver role. You can add accounts later via /register.'

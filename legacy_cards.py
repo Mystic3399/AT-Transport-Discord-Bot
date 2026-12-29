@@ -265,7 +265,7 @@ def render_master(name,record):
     return output(img)
 
 def _source_data(record):
-    return record.get("mileage") if record.get("status")=="Verified" or (record.get("status")=="A&T tracking linked" and record.get("scope")=="at_credited") else None
+    return record.get("mileage") if record.get("status")=="Verified" or (record.get("status")=="A&T tracking linked" and record.get("scope")=="at_credited") or (record.get("status")=="Linked — verification pending" and record.get("scope")=="historical_source") else None
 
 def render_source(name,source,record):
     img=_base(source,"front")
