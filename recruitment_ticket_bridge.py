@@ -103,24 +103,11 @@ async def identify(pool,channel,member,guild_id,category_id,staff_roles):
             return True
     return False
 
-INTRO=(
-    "Welcome to your private A&T recruitment ticket! The Recruitment Team can help you at any stage.\n\n"
-    "**1 • Your experience**\nUse **?newdriver** if you are brand new to ETS2/ATS, or **?currentdriver** if you already know the game. Follow your relevant setup guide; Recruitment can help at any stage.\n\n"
-    "**2 • Apply and connect Discord**\n[Apply to A&T](https://at-transport-ltd.com/apply), verify your email and connect your Discord account in the Drivers Hub. "
-    "Tell Recruitment when your applications are complete. Your website application must be accepted before secure linking begins.\n\n"
-    "**3 • Start account linking here**\nUse **/register** in this ticket after acceptance. Follow the numbered steps: Steam, TrucksBook, Trucky, HaulMP, then **$getnumber** and **!finishlinking**. "
-    "Connect or Skip optional platforms; at least one tracker must be connected.\n\n"
-    "Wait until **!finishlinking** succeeds before opening your Tacho Card. No second room is needed. Please never post passwords or verification codes. Your full ticket is archived for authorised staff only."
-)
+async def welcome_on_arrival(pool,channel,member,flow):
+    """Record the trusted private ticket and only post its welcome image.
 
-async def intro(pool,channel,member,flow):
+    No linking text, links, commands or role changes until eligible /register.
+    The same durable banner marker prevents reposts during driver registration.
+    """
     await mark(pool,channel.id,member.id)
-    await flow.send_recruitment_banner_once(pool,channel,member.id)
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            previous=await conn.fetchval("SELECT recruitment_intro_message_id FROM driver_onboarding_flow WHERE discord_user_id=$1 AND channel_id=$2 FOR UPDATE",member.id,channel.id)
-            if previous:
-                return False
-            msg=await flow.send(channel,flow.panel("🚛 WELCOME • A&T RECRUITMENT",INTRO),nonce=f"j{channel.id}")
-            await conn.execute("UPDATE driver_onboarding_flow SET recruitment_intro_message_id=$3 WHERE discord_user_id=$1 AND channel_id=$2",member.id,channel.id,msg.id)
-            return True
+    return await flow.send_recruitment_banner_once(pool,channel,member.id)

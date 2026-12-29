@@ -99,7 +99,7 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         guild.get_role.return_value=None
         guild.create_text_channel=AsyncMock(return_value=created)
         ctx=S(interaction=None,guild=guild,channel=channel if ticket else S(id=77),author=member,reply=AsyncMock(),defer=AsyncMock())
-        bridge=S(enabled=lambda:True,identify=AsyncMock(return_value=True),intro=AsyncMock())
+        bridge=S(enabled=lambda:True,identify=AsyncMock(return_value=True),welcome_on_arrival=AsyncMock())
         flow=S(send_recruitment_banner_once=AsyncMock())
         save_new=AsyncMock(return_value=save)
         ns={"discord":discord,"GUILD_ID":55,"ONBOARDING_CHANNEL_ID":77,"VERIFICATION_CATEGORY_ID":101,
@@ -117,7 +117,8 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         await n["register_driver"](c)
         c.guild.create_text_channel.assert_not_awaited()
         n["save_new_verification"].assert_awaited_once_with(222,111)
-        bridge.intro.assert_awaited_once()
+        bridge.welcome_on_arrival.assert_not_awaited()
+        n['onboarding_flow'].send_recruitment_banner_once.assert_awaited_once_with(n['db_pool'],t,222)
         n["unified_driver_profiles"].begin_registration.assert_awaited_once_with(n["db_pool"],222,111)
     async def test_normal_verify_entry_still_creates_room(self):
         n,c,t,new,bridge=self.setup_register(ticket=False)
@@ -129,7 +130,9 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         n,c,t,new,bridge=self.setup_register(accepted=False)
         await n["register_driver"](c)
         n["save_new_verification"].assert_not_awaited()
-        bridge.intro.assert_not_awaited()
+        bridge.welcome_on_arrival.assert_not_awaited()
+        n['onboarding_flow'].send_recruitment_banner_once.assert_not_awaited()
+        n['refresh_unified_registration'].assert_not_awaited()
         c.guild.create_text_channel.assert_not_awaited()
     async def test_failed_save_does_not_delete_ticket(self):
         n,c,t,new,bridge=self.setup_register(save=False)
@@ -168,3 +171,44 @@ class TicketEvents(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{"AT_RECRUITMENT_TICKET_ENABLED":"YES"}),patch.object(r,"adopted",new=AsyncMock(return_value=False)),patch.object(r,"mark",new=AsyncMock()) as mark:
             self.assertFalse(await r.identify(object(),channel,channel.applicant,5,101,{99}))
             mark.assert_not_awaited()
+
+class ArrivalIsPosterOnly(unittest.IsolatedAsyncioTestCase):
+    async def test_opening_posts_image_only_no_linking_message(self):
+        from unittest.mock import AsyncMock, MagicMock
+        c=Channel()
+        flow=S(send_recruitment_banner_once=AsyncMock(return_value=True),send=AsyncMock(),panel=MagicMock())
+        with patch.object(r,'mark',new=AsyncMock()) as mark:
+            self.assertTrue(await r.welcome_on_arrival(object(),c,c.applicant,flow))
+            mark.assert_awaited_once()
+            flow.send_recruitment_banner_once.assert_awaited_once()
+            flow.send.assert_not_awaited()
+            flow.panel.assert_not_called()
+
+    async def test_arrival_hook_does_not_start_registration(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import AsyncMock, MagicMock
+        from types import SimpleNamespace
+        import unified_registration_workflow_v2 as registration
+        c=Channel()
+        msg=marker()
+        msg.channel=c
+        msg.guild=c.guild
+        tree=ast.parse(Path('bot.py').read_text())
+        fn=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='on_message')
+        fn.decorator_list=[]
+        # Execute the actual leading event hook and stop before unrelated logbooks.
+        last=next(i for i,n in enumerate(fn.body) if isinstance(n,ast.If) and 'recruitment_ticket_bridge.opening(message)' in ast.unparse(n.test))
+        fn.body=fn.body[:last+1]
+        banner=AsyncMock(return_value=True)
+        flow=S(send_recruitment_banner_once=banner,send=AsyncMock(),panel=MagicMock())
+        ns={'db_pool':object(),'GUILD_ID':5,'VERIFICATION_CATEGORY_ID':101,
+            'VERIFICATION_STAFF_ROLE_IDS':{99},'recruitment_ticket_bridge':r,
+            'welcome_access_system':S(is_restricted=lambda _:False),'onboarding_flow':flow}
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),'arrival_test','exec'),ns)
+        with patch.dict(os.environ,{'AT_RECRUITMENT_TICKET_ENABLED':'YES','AT_V2_ISOLATED_STAGING':'NO'}),patch.object(registration,'enabled',return_value=True),patch.object(r,'mark',new=AsyncMock()) as mark:
+            await ns['on_message'](msg)
+            mark.assert_awaited_once()
+            banner.assert_awaited_once()
+            flow.send.assert_not_awaited()
+            flow.panel.assert_not_called()

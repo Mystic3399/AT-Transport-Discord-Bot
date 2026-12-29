@@ -4244,7 +4244,8 @@ async def on_message(message):
         return
     if message_guild is None and getattr(message, "webhook_id", None) is None:
         return
-    # Only the trusted recruitment opening can trigger a private introduction.
+    # On arrival, the trusted Ticket Tool opening can trigger ONLY a poster.
+    # Secure linking instructions are deliberately deferred until /register passes eligibility.
     if not staging and db_pool is not None and recruitment_ticket_bridge.opening(message):
         try:
             import unified_registration_workflow_v2 as registration
@@ -4252,10 +4253,11 @@ async def on_message(message):
                 return
             owner=recruitment_ticket_bridge.private_owner(message.channel,GUILD_ID,VERIFICATION_CATEGORY_ID,VERIFICATION_STAFF_ROLE_IDS)
             if owner and not welcome_access_system.is_restricted(owner):
-                await recruitment_ticket_bridge.intro(db_pool,message.channel,owner,onboarding_flow)
-                print("RECRUITMENT TICKET: private intro available",flush=True)
+                posted=await recruitment_ticket_bridge.welcome_on_arrival(db_pool,message.channel,owner,onboarding_flow)
+                if posted:
+                    print("RECRUITMENT TICKET: welcome poster sent; awaiting /register",flush=True)
         except Exception as error:
-            print("RECRUITMENT TICKET INTRO FAILED: %s" % type(error).__name__,flush=True)
+            print("RECRUITMENT TICKET WELCOME POSTER FAILED: %s" % type(error).__name__,flush=True)
         return
     # Dedicated HaulMP channel: never falls into other provider award paths.
     if webhook_id is not None and not staging:
@@ -9687,11 +9689,9 @@ async def register_driver(ctx):
     # PRIVATE WELCOME MESSAGE
     # ------------------------------------------
 
-    # Standalone Recruitment Team banner comes before the first embed.
-    if adopt_ticket:
-        await recruitment_ticket_bridge.intro(db_pool,verification_channel,member,onboarding_flow)
-    else:
-        await onboarding_flow.send_recruitment_banner_once(db_pool,verification_channel,member.id)
+    # Welcome poster is idempotent; a ticket already received it on arrival.
+    # Only now may the standard numbered secure linking workflow start.
+    await onboarding_flow.send_recruitment_banner_once(db_pool,verification_channel,member.id)
 
     embed = discord.Embed(
         title="🚛 A&T TRANSPORT LTD — UNIFIED DRIVER REGISTRATION",
@@ -9733,6 +9733,9 @@ async def register_driver(ctx):
         ),
         mention_author=False,
     )
+
+    if adopt_ticket:
+        print("RECRUITMENT TICKET: secure registration started after eligibility",flush=True)
 
     await log_verification(
         ctx.guild,
